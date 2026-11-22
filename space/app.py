@@ -778,7 +778,9 @@ window.addEventListener("message", (e) => {
 </script>"""
 
 
-# Scene tool switches in Gradio's own Settings dialog (add-tool-visibility-options). Gradio
+# Scene tool switches and the selected scene's prompt instructions (#instruction-settings,
+# moved in while the dialog is open) in Gradio's own Settings dialog
+# (add-tool-visibility-options). Gradio
 # has no API for that dialog, so its markup is matched here (SEL) and anything missing just
 # leaves all tools shown. The global choice travels as JSON through #tool-options-bridge.
 TOOLS_HEAD = """<script>
@@ -855,11 +857,23 @@ TOOLS_HEAD = """<script>
       const after = dlg.children[0];
       after ? after.after(sec) : dlg.prepend(sec);
     }
+    const panel = document.getElementById("instruction-settings");
+    if (panel && !dlg.contains(panel)) {
+      if (!panel._home) panel._home = panel.parentNode;
+      sec.after(panel);
+    }
     sec.querySelectorAll("input[data-tool]").forEach((c) => {
       c.checked = !hidden.includes(c.dataset.tool);
     });
   };
-  const run = () => { try { apply(); inject(); } catch (e) { /* leave all tools shown */ } };
+  let panel = null;  // the prompt instructions, while they are in the dialog
+  const home = () => {  // the dialog closed: put the instructions back (hidden by CSS)
+    panel = panel || document.getElementById("instruction-settings");
+    if (panel && panel._home && !panel.isConnected) panel._home.appendChild(panel);
+  };
+  const run = () => {
+    try { home(); apply(); inject(); } catch (e) { /* leave all tools shown */ }
+  };
   let queued = false;
   new MutationObserver(() => {
     if (queued) return;
@@ -1280,19 +1294,11 @@ SHOW_FUTURE_JS = """(text) => {
 }"""
 
 
-def on_preview(camera_json, scene_id, prompt, strength, seed, number, placing, negative=None):
+def on_preview(camera_json, scene_id, prompt, strength, seed, number, placing):
     version = _version(scene_id, number)
     if version is None:
         raise gr.Error("Pick a finished scene first.")
-    setup = _setup(scene_id)
-    if negative is not None:  # the Preview tool's negative prompt, kept per scene
-        try:
-            custom = instructions.clean({**setup.instructions, "preview_negative": negative})
-        except instructions.InstructionError as e:
-            raise gr.Error(str(e)) from e
-        if custom != setup.instructions:
-            setup.instructions = custom
-            _save_setup(scene_id, setup)
+    setup = _setup(scene_id)  # its saved instructions (Settings dialog) include the negative
     prompt = (prompt or "").strip()
     if not prompt:
         raise gr.Error("Describe the look first, e.g. 'same street in autumn with rain gardens'.")
@@ -1579,16 +1585,41 @@ def _starter_choices(setup: viewpoints.Setup) -> list[str]:
     return ["none", *(s.label for s in setup.starters)]
 
 
+INSTRUCTION_KEYS = ("preview_negative", *instructions.FUTURE_KEYS)  # Settings dialog order
+
+
 def _instruction_texts(custom: dict | None) -> list[str]:
-    """The Futures settings' instruction texts, in `instructions.FUTURE_KEYS` order."""
+    """The instruction texts of the Settings dialog, in `INSTRUCTION_KEYS` order."""
     texts = instructions.resolve(custom)
-    return [texts[k] for k in instructions.FUTURE_KEYS]
+    return [texts[k] for k in INSTRUCTION_KEYS]
 
 
-def on_preview_negative(scene_id):
-    """The scene's negative prompt for the Preview tool (the default without a scene)."""
-    custom = _setup(scene_id).instructions if scene_id else None
-    return instructions.resolve(custom)["preview_negative"]
+def on_instructions(scene_id: str | None):
+    """The scene's instruction texts for the Settings dialog (defaults without a scene),
+    then the note naming the scene they belong to."""
+    if not scene_id:
+        return [*_instruction_texts(None), "Pick a finished scene to edit its instructions."]
+    return [*_instruction_texts(_setup(scene_id).instructions),
+            f"For scene **{scene_id}**. Save to use them in new previews and futures."]  # fmt: skip
+
+
+def on_save_instructions(scene_id, *texts):
+    """Save the scene's instruction texts (`INSTRUCTION_KEYS` order). Output: status."""
+    if not scene_id:
+        raise gr.Error("Pick a finished scene first.")
+    setup = _setup(scene_id)
+    try:
+        given = dict(zip(INSTRUCTION_KEYS, texts, strict=True))
+        setup.instructions = instructions.clean({**setup.instructions, **given})
+    except instructions.InstructionError as e:
+        raise gr.Error(str(e)) from e
+    _save_setup(scene_id, setup)
+    n = len(setup.instructions)
+    return (
+        f"Saved for scene **{scene_id}**: {n or 'no'} instruction{'s' if n != 1 else ''} "
+        "changed from the defaults. Earlier previews and futures keep the text they were "
+        "made with."
+    )
 
 
 def on_sent_preview(scene_id, starter_label, prompt, object_query, area_png):
@@ -1628,13 +1659,12 @@ def on_futures_open(scene_id: str | None, vp_id: str | None):
     """Fill the Futures sub-tab; the viewer keeps its camera.
 
     Outputs: intro, strip, vp ids, selected vp, name, starter radio, starters text,
-    editor, gallery, tile keys, picked, then one text per editor instruction.
+    editor, gallery, tile keys, picked.
     """
     _warm_up(_editor_class(scene_id))
     if not scene_id:
         empty = [[], [], None, "", gr.update(choices=["none"], value="none"), "", gr.skip()]
-        return ["Pick a finished scene first.", *empty, gr.update(value=[]), [], [],
-                *_instruction_texts(None)]  # fmt: skip
+        return ["Pick a finished scene first.", *empty, gr.update(value=[]), [], []]
     setup = _setup(scene_id)
     if setup.get(vp_id) is None:
         vp_id = _last_used(scene_id, setup)
@@ -1652,7 +1682,6 @@ def on_futures_open(scene_id: str | None, vp_id: str | None):
         gr.update(choices=choices, value="none"),
         viewpoints.starters_text(setup.starters), setup.editor,
         gr.update(value=items, label=label), keys, [],
-        *_instruction_texts(setup.instructions),
     ]  # fmt: skip
 
 
@@ -2188,28 +2217,24 @@ def on_compare(scene_id, vp_id, picked):
     return out
 
 
-def on_save_future_settings(scene_id, text, editor, *texts):
-    """Save the scene's starter directions, editor and editor instructions (`texts`, in
-    `instructions.FUTURE_KEYS` order). Outputs: status, starter radio."""
+def on_save_future_settings(scene_id, text, editor):
+    """Save the scene's starter directions and editor (the editor instructions are in the
+    Settings dialog). Outputs: status, starter radio."""
     if not scene_id:
         raise gr.Error("Pick a finished scene first.")
     setup = _setup(scene_id)
     try:
         setup.starters = viewpoints.parse_starters(text, setup.starters)
         viewpoints.set_editor(setup, editor)
-        given = dict(zip(instructions.FUTURE_KEYS, texts, strict=True))
-        setup.instructions = instructions.clean({**setup.instructions, **given})
-    except (viewpoints.ViewpointError, instructions.InstructionError) as e:
+    except viewpoints.ViewpointError as e:
         raise gr.Error(str(e)) from e
     _save_setup(scene_id, setup)
     _warm_up(_editor_class(scene_id))
     n = len(setup.starters)
     msg = (
         f"Saved {n} starter direction{'s' if n != 1 else ''}; editor "
-        f"{models.editor_spec(setup.editor).name}; "
-        f"{len(setup.instructions) or 'no'} editor instruction"
-        f"{'s' if len(setup.instructions) != 1 else ''} changed from the defaults. Earlier "
-        "futures keep the text they were made with."
+        f"{models.editor_spec(setup.editor).name}. Earlier futures keep what they were "
+        "made with."
     )
     return msg, gr.update(choices=_starter_choices(setup), value="none")
 
@@ -2264,6 +2289,8 @@ button:disabled { cursor: progress !important; }
 #placement-bridge, #camera-bridge, #futures-camera-bridge,
 #futures-overlay-bridge, #futures-delete-bridge,
 #tool-options-bridge { display: none !important; }
+#instruction-settings { display: none !important; }
+.api-docs #instruction-settings { display: flex !important; padding: var(--size-4, 16px); }
 #futures-gallery .gallery-item { position: relative; }
 #futures-gallery .future-trash { position: absolute; top: 8px; right: 8px; z-index: 5;
   width: 30px; height: 30px; padding: 0; border-radius: 6px; display: flex;
@@ -2295,6 +2322,29 @@ def build() -> gr.Blocks:
 
         # Global scene tool choice for the page script; outside the tabs so it always exists.
         tools_json = gr.Textbox(elem_id="tool-options-bridge", show_label=False, container=False)
+        # Prompt instructions of the selected scene. Hidden here; the page script shows them
+        # in Gradio's Settings dialog (TOOLS_HEAD).
+        with gr.Column(elem_id="instruction-settings"):
+            gr.Markdown(
+                "## Prompt instructions\nFixed text the Space adds to your prompt before the "
+                "editor gets it. Change or empty any of them; the line above **Make future** "
+                "shows exactly what will be sent."
+            )  # fmt: skip
+            in_note = gr.Markdown("Pick a finished scene to edit its instructions.")
+            in_texts = [
+                gr.Textbox(
+                    value=instructions.DEFAULTS[k],
+                    label=("Preview: " if k == "preview_negative" else "Futures: ")
+                    + instructions.LABELS[k][0],
+                    info=instructions.LABELS[k][1], lines=2,
+                    max_length=instructions.MAX_TEXT,
+                )
+                for k in INSTRUCTION_KEYS
+            ]  # fmt: skip
+            with gr.Row():
+                in_save = gr.Button("Save instructions", variant="primary")
+                in_reset = gr.Button("Reset to defaults (then save)")
+            in_status = gr.Markdown()
         with gr.Tabs(selected="new") as tabs:
             # --- New scene: upload, create, jobs -----------------------------------
             with gr.Tab("New scene", id="new"):
@@ -2490,12 +2540,6 @@ def build() -> gr.Blocks:
                                 pv_strength = gr.Slider(
                                     0.3, 0.95, value=0.7, step=0.05, label="Change (low keeps more)"
                                 )
-                                pv_negative = gr.Textbox(
-                                    value=instructions.DEFAULTS["preview_negative"],
-                                    label=instructions.LABELS["preview_negative"][0],
-                                    info=instructions.LABELS["preview_negative"][1],
-                                    max_length=instructions.MAX_TEXT,
-                                )  # fmt: skip
                                 with gr.Row():
                                     pv_seed = gr.Number(label="Seed", value=0, precision=0)
                                     pv_go = gr.Button("Preview this view")
@@ -2636,10 +2680,7 @@ def build() -> gr.Blocks:
                                         fu_cmp_b_det = gr.Image(
                                             interactive=False, height=160, visible=False
                                         )
-                                with gr.Accordion(
-                                    "Settings: starters, editor and editor instructions",
-                                    open=False,
-                                ):
+                                with gr.Accordion("Settings: starters and editor", open=False):
                                     fu_starters = gr.Textbox(
                                         label="Starter directions (one per line, "
                                         '"label: prompt text")', lines=6,
@@ -2653,25 +2694,11 @@ def build() -> gr.Blocks:
                                         'chairs red") and keep the rest; larger GPUs.',
                                     )  # fmt: skip
                                     gr.Markdown(
-                                        "**Editor instructions.** Fixed text the Space adds "
-                                        "to your prompt before the editor gets it. Change or "
-                                        "empty any of them; the line above **Make future** "
-                                        "shows exactly what will be sent."
+                                        "The editor instructions (fixed text added to your "
+                                        "prompt) are in the **Settings** dialog at the "
+                                        "bottom of the page."
                                     )  # fmt: skip
-                                    fu_instr = [
-                                        gr.Textbox(
-                                            value=instructions.DEFAULTS[k],
-                                            label=instructions.LABELS[k][0],
-                                            info=instructions.LABELS[k][1], lines=2,
-                                            max_length=instructions.MAX_TEXT,
-                                        )
-                                        for k in instructions.FUTURE_KEYS
-                                    ]  # fmt: skip
-                                    with gr.Row():
-                                        fu_settings_save = gr.Button("Save settings")
-                                        fu_instr_reset = gr.Button(
-                                            "Reset instructions to defaults (then save)"
-                                        )
+                                    fu_settings_save = gr.Button("Save settings")
                                 fu_vp, fu_vp_ids, fu_job = (
                                     gr.State(None),
                                     gr.State([]),
@@ -2847,7 +2874,7 @@ def build() -> gr.Blocks:
             pv_go,
             "⏳ Starting…",
             on_preview,
-            [camera_json, picker, pv_prompt, pv_strength, pv_seed, version, placing, pv_negative],
+            [camera_json, picker, pv_prompt, pv_strength, pv_seed, version, placing],
             [pv_status, preview_job],
             js=GET_CAMERA_JS,
         )
@@ -2862,8 +2889,6 @@ def build() -> gr.Blocks:
         # click shows a finished preview or follows a running one.
         preview_job.change(*pv_list)
         pv_tab.select(*pv_list)
-        pv_tab.select(on_preview_negative, picker, pv_negative)
-        picker.input(on_preview_negative, picker, pv_negative)
         pv_table.select(
             on_pick_preview,
             pv_ids,
@@ -2874,7 +2899,7 @@ def build() -> gr.Blocks:
         fu_open = (
             on_futures_open, [picker, fu_vp],
             [fu_intro, fu_strip, fu_vp_ids, fu_vp, fu_name, fu_starter, fu_starters, fu_editor,
-             fu_gallery, fu_keys, fu_picked, *fu_instr],
+             fu_gallery, fu_keys, fu_picked],
         )  # fmt: skip
         area_load = (
             on_area_load, [picker, fu_vp, fu_parent],
@@ -2961,9 +2986,14 @@ def build() -> gr.Blocks:
         )  # fmt: skip
         clicked(
             fu_settings_save, "⏳ Saving…", on_save_future_settings,
-            [picker, fu_starters, fu_editor, *fu_instr], [fu_status, fu_starter],
+            [picker, fu_starters, fu_editor], [fu_status, fu_starter],
         ).then(*sent)  # fmt: skip
-        fu_instr_reset.click(lambda: _instruction_texts(None), None, fu_instr)
+
+        # Prompt instructions in Gradio's Settings dialog (the page script moves them there)
+        picker.change(on_instructions, picker, [*in_texts, in_note], show_progress="hidden")
+        saving = (in_save, "⏳ Saving…", on_save_instructions, [picker, *in_texts], in_status)
+        clicked(*saving).then(*sent)
+        in_reset.click(lambda: _instruction_texts(None), None, in_texts)
         for comp in (fu_starter, fu_prompt, fu_object, fu_area_png):
             comp.change(*sent, show_progress="hidden")
 

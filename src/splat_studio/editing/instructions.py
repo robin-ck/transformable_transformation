@@ -76,8 +76,7 @@ LABELS: dict[str, tuple[str, str]] = {
     ),
     "preview_negative": (
         "Negative prompt",
-        "What the image should not look like (SDXL). Saved for this scene when you click "
-        "Preview this view.",
+        "What the image should not look like (SDXL), in the Preview tool.",
     ),
 }
 
