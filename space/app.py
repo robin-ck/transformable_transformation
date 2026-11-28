@@ -1,7 +1,8 @@
 """Splat Studio Hugging Face Space: upload, validate, start reconstruction, track jobs.
 
 Run locally:  python space/app.py
-Secrets (Space settings): MODAL_TOKEN_ID, MODAL_TOKEN_SECRET, HF_TOKEN, SPLAT_STUDIO_DATASET.
+Secrets (Space settings): MODAL_TOKEN_ID, MODAL_TOKEN_SECRET, HF_TOKEN, SPLAT_STUDIO_DATASET;
+optional GOOGLE_SERVICE_ACCOUNT_JSON and DRIVE_INBOX_FOLDER_ID for the Drive inbox.
 Without SPLAT_STUDIO_DATASET the app stores jobs in ./local_data (UI work only; the
 Modal job reads from HF Hub, so reconstructions cannot finish in that mode).
 """
@@ -11,7 +12,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -38,6 +41,7 @@ from splat_studio.editing.scene_edit import (  # noqa: E402
 )
 from splat_studio.reconstruction import settings as scene_settings  # noqa: E402
 from splat_studio.space import (  # noqa: E402
+    drive,
     futures,
     prompt_log,
     scenes,
@@ -106,6 +110,11 @@ JOBS = JobManager(STORE)
 OBJECTS = JobManager(STORE, prefix="objects", timeout_s=OBJECT_TIMEOUT_S)
 PREVIEWS = JobManager(STORE, prefix="previews", timeout_s=PREVIEW_TIMEOUT_S)
 EDITS = JobManager(STORE, prefix="edits", timeout_s=EDIT_TIMEOUT_S)
+try:
+    INBOX = drive.inbox_from_env(dict(os.environ))  # add-drive-inbox; None without secrets
+except Exception as e:  # a broken key must not stop the Space
+    print(f"Drive inbox disabled: {e!r}")
+    INBOX = None
 STATUS_LABEL = {
     "queued": "⏳ queued",
     "running": "⚙️ running",
@@ -2270,6 +2279,82 @@ def on_create(files: list[str] | None, steps, frames, max_side):
     return f"**Job {job.job_id} started.** It appears in the list below.", jobs_table()
 
 
+DRIVE_HELP = (
+    "Save a video into the shared Drive folder with the Drive app (it keeps uploading in "
+    "the background), or make a subfolder per scene for photos. Items appear here within "
+    "a minute; pick one and click **Create scene from Drive**."
+)
+
+
+def drive_list(current: str | None = None):
+    """The inbox items: choices for the picker (usable ones) and a Markdown list of all."""
+    if INBOX is None:
+        return gr.update(), ""
+    try:
+        items = INBOX.items()
+    except Exception as e:
+        return gr.update(), f"**Could not read the Drive folder.** {e}"[:400]
+    choices = [(i.label(), i.id) for i in items if i.usable]
+    value = current if current in {c[1] for c in choices} else None
+    lines = []
+    for i in items:
+        if i.arriving:
+            lines.append(f"- ⏳ {i.label()}: still arriving")
+        elif i.kind == "unusable":
+            lines.append(f"- ⚠️ {i.name}: {i.reason}")
+        elif i.reason:
+            lines.append(f"- {i.label()}: {i.reason}")
+    if not items:
+        lines.append("The Drive folder is empty.")
+    elif not choices:
+        lines.insert(0, "Nothing ready yet.")
+    return gr.update(choices=choices, value=value), "\n".join(lines)
+
+
+def on_drive_pick(item_id: str | None, steps, frames, max_side):
+    """Enable Create scene from Drive; a photo set's count feeds the estimate."""
+    photos = None
+    if item_id and INBOX is not None:
+        item = next((i for i in INBOX.items() if i.id == item_id), None)
+        if item is not None and item.kind == "photos":
+            photos = item.count
+    estimate = scene_estimate(photos, steps, frames, max_side)
+    return gr.update(interactive=bool(item_id)), photos, estimate
+
+
+def on_create_drive(item_id: str | None, steps, frames, max_side):
+    """Fetch the picked inbox item, check it like an upload, start the job, move it to used."""
+    if INBOX is None or not item_id:
+        return "**Pick an item from the Drive folder first.**", jobs_table(), *drive_list()
+    tmp = Path(tempfile.mkdtemp(prefix="drive_"))
+    try:
+        try:
+            item, paths = INBOX.fetch(item_id, tmp)
+            upload = validate_upload(paths)
+        except UploadError as e:
+            return f"**Not started.** {e}", jobs_table(), *drive_list(item_id)
+        except Exception as e:
+            msg = f"**Could not fetch from Drive.** {e!r}"[:400]
+            return msg, jobs_table(), *drive_list(item_id)
+        upload.summary = f"Drive {item.name}: {upload.summary}"
+        settings = dict(zip(SCENE_KEYS, (steps, frames, max_side), strict=True))
+        try:
+            job = JOBS.create(upload, settings)
+        except ValueError as e:
+            return f"**Not started.** {e}", jobs_table(), *drive_list(item_id)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if job.status == "failed":
+        msg = f"**Could not start the job.** {job.error['message']} {job.error.get('tip', '')}"
+        return msg, jobs_table(), *drive_list(item_id)
+    msg = f"**Job {job.job_id} started** from {item.name}. It appears in the list below."
+    try:
+        INBOX.mark_used(item.id)
+    except Exception as e:
+        msg += f" The item could not be moved to `used` in Drive ({type(e).__name__})."
+    return msg, jobs_table(), *drive_list()
+
+
 def clicked(button: gr.Button, busy: str, fn, inputs, outputs, **kwargs):
     """Wire ``button`` so it reacts at once: it shows ``busy`` and is disabled while the
     action runs, then gets its label back (also after an error). Returns the action's
@@ -2377,6 +2462,18 @@ def build() -> gr.Blocks:
                     scene_estimate(None, *(sc_default[k] for k in SCENE_KEYS))
                 )
                 create = gr.Button("Create scene", variant="primary", interactive=False)
+                with gr.Group(visible=INBOX is not None):
+                    gr.Markdown("### From Google Drive\n" + DRIVE_HELP)
+                    with gr.Row(equal_height=True):
+                        drive_pick = gr.Dropdown(
+                            label="Ready in the Drive folder", choices=[], value=None, scale=3
+                        )
+                        drive_check = gr.Button("Check Drive", scale=1)
+                    drive_note = gr.Markdown()
+                    drive_create = gr.Button(
+                        "Create scene from Drive", variant="primary", interactive=False
+                    )
+                    drive_status = gr.Markdown()
                 gr.Markdown("## Jobs")
                 table = gr.Dataframe(headers=COLUMNS, interactive=False, wrap=True)
                 refresh = gr.Button("Refresh")
@@ -2754,6 +2851,19 @@ def build() -> gr.Blocks:
             )
         clicked(create, "⏳ Starting…", on_create, [files, *sc_settings], [message, table])
         clicked(refresh, "⏳ Refreshing…", refresh_all, picker, [table, picker])
+        # Drive inbox (add-drive-inbox)
+        if INBOX is not None:
+            drive_out = [drive_pick, drive_note]
+            demo.load(drive_list, drive_pick, drive_out, show_progress="hidden")
+            gr.Timer(60).tick(drive_list, drive_pick, drive_out, show_progress="hidden")
+            clicked(drive_check, "⏳ Checking…", drive_list, drive_pick, drive_out)
+            drive_pick.change(
+                on_drive_pick, [drive_pick, *sc_settings], [drive_create, n_photos, sc_estimate]
+            )
+            clicked(
+                drive_create, "⏳ Fetching from Drive…", on_create_drive,
+                [drive_pick, *sc_settings], [drive_status, table, *drive_out],
+            )  # fmt: skip
 
         # Start tab, finished-job notice, opening scenes and versions
         demo.load(on_tool_options, None, tools_json, queue=False, show_progress="hidden")

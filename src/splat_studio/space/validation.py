@@ -32,6 +32,28 @@ def _mb(n: int) -> str:
     return f"{n / 1024 / 1024:.0f} MB"
 
 
+def video_size_error(size: int) -> str | None:
+    """The message for a video over the size limit, else None (also used before a download)."""
+    if size > MAX_VIDEO_BYTES:
+        return (
+            f"The video is {_mb(size)}; the limit is {_mb(MAX_VIDEO_BYTES)}. "
+            "Trim it or export it at a lower bitrate."
+        )
+    return None
+
+
+def photo_count_error(n: int) -> str | None:
+    """The message for too few or too many photos, else None (also used before a download)."""
+    if n < MIN_PHOTOS:
+        return (
+            f"At least {MIN_PHOTOS} photos are needed (you uploaded {n}). "
+            "Take more photos around the subject with plenty of overlap."
+        )
+    if n > MAX_PHOTOS:
+        return f"At most {MAX_PHOTOS} photos are allowed (you uploaded {n})."
+    return None
+
+
 def validate_upload(
     paths: Sequence[str | Path] | None,
     probe: Callable[[Path], tuple[float, float]] = frames.probe,
@@ -56,11 +78,8 @@ def validate_upload(
             raise UploadError(f"Upload only one video at a time (you uploaded {len(videos)}).")
         video = videos[0]
         size = video.stat().st_size
-        if size > MAX_VIDEO_BYTES:
-            raise UploadError(
-                f"The video is {_mb(size)}; the limit is {_mb(MAX_VIDEO_BYTES)}. "
-                "Trim it or export it at a lower bitrate."
-            )
+        if error := video_size_error(size):
+            raise UploadError(error)
         try:
             duration, _fps = probe(video)
         except Exception as e:
@@ -75,13 +94,8 @@ def validate_upload(
         return ValidUpload("video", [video], f"Video {video.name}: {duration:.0f} s, {_mb(size)}.")
 
     n = len(photos)
-    if n < MIN_PHOTOS:
-        raise UploadError(
-            f"At least {MIN_PHOTOS} photos are needed (you uploaded {n}). "
-            "Take more photos around the subject with plenty of overlap."
-        )
-    if n > MAX_PHOTOS:
-        raise UploadError(f"At most {MAX_PHOTOS} photos are allowed (you uploaded {n}).")
+    if error := photo_count_error(n):
+        raise UploadError(error)
     return ValidUpload("photos", sorted(photos), f"{n} photos.")
 
 
