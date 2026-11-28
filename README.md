@@ -36,6 +36,7 @@ Secrets never go into the repository. `.env` and `.modal.toml` are git-ignored.
 |---|---|---|
 | Modal token (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`) | Space, to start GPU jobs | modal.com → Settings → API Tokens |
 | Hugging Face token (`HF_TOKEN`, write access) | Space and Modal, to read/write the private dataset | huggingface.co → Settings → Access Tokens |
+| Google service account key (`GOOGLE_SERVICE_ACCOUNT_JSON`) and inbox folder (`DRIVE_INBOX_FOLDER_ID`), optional | Space, for the Drive inbox | see "Drive inbox" below |
 
 **Local development**
 
@@ -98,13 +99,25 @@ hf upload <you>/splat-studio space/ . --repo-type space
 hf upload <you>/splat-studio src/splat_studio splat_studio --repo-type space
 ```
 
-Then add the four secrets (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `HF_TOKEN`, `SPLAT_STUDIO_DATASET`) in the Space settings, and make sure `modal deploy modal_app/app.py` has been run.
+Then add the four secrets (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `HF_TOKEN`, `SPLAT_STUDIO_DATASET`) in the Space settings (plus the two Drive secrets for the optional Drive inbox, below), and make sure `modal deploy modal_app/app.py` has been run.
+
+### Drive inbox (optional)
+
+Large uploads from a phone browser break when the tab goes to the background. With the Drive inbox, the phone's Google Drive app does the upload (it keeps going in the background and resumes by itself) and the Space fetches the file from there.
+
+Set up once:
+
+1. In the Google Cloud console, create a project, enable the **Google Drive API**, and create a **service account** (no roles needed). Under the account's Keys, add a JSON key and download it.
+2. In Google Drive, share the inbox folder with the service account's e-mail address (`…@….iam.gserviceaccount.com`) as **Editor**.
+3. In the Space settings, add the secrets `GOOGLE_SERVICE_ACCOUNT_JSON` (the whole content of the key file) and `DRIVE_INBOX_FOLDER_ID` (the folder's id or its link), then restart the Space.
+
+On the phone: share a video to Drive and save it in the inbox folder (iOS: Photos → Share → Drive; Android: Share → Save to Drive). For photos, first make a subfolder in the inbox, one per scene, and save the photos into it; on an iPhone set Camera → Formats to Most Compatible, since HEIC photos are not accepted yet. In the New scene tab, "From Google Drive" lists what is ready (checked every minute, or click **Check Drive**); a photo subfolder that got a new file in the last 2 minutes shows as still arriving. Pick an item, choose the settings and click **Create scene from Drive**: the Space downloads it, checks it like an upload and starts the job, then moves the item into the inbox's `used` subfolder. Without the two secrets the section is hidden.
 
 ### Using the Space
 
 The page has three tabs. It opens on **Scene** when a finished scene exists (at its base version, v1, without edits; later versions open from the History table), otherwise on **New scene**.
 
-- **New scene:** upload one video or 20 to 300 photos, click "Create scene", and follow the job in the jobs list. When a job finishes you get a notice; pick it in the "Finished scene" list of the Scene tab to open it. "Speed and quality" (Fast, Standard, High) and "Scene settings" set the training steps, the frames taken from a video and the max image size; the line under them estimates GPU time and cost, and settings estimated above 45 min are refused.
+- **New scene:** upload one video or 20 to 300 photos (or pick one from the Drive inbox, above), click "Create scene", and follow the job in the jobs list. When a job finishes you get a notice; pick it in the "Finished scene" list of the Scene tab to open it. "Speed and quality" (Fast, Standard, High) and "Scene settings" set the training steps, the frames taken from a video and the max image size; the line under them estimates GPU time and cost, and settings estimated above 45 min are refused.
 - **Scene:** pick a scene; the viewer is on the left, the tools on the right. "Scene details" under the scene list shows its date, input and settings, lets you give it a name (shown in the list) and notes, and deletes it: after a second click, the scene, all its versions and its edits, previews, futures, saved views and generated objects are removed from the dataset in one commit (refused while one of its jobs runs; the files stay in the dataset's git history). Switching tools keeps the scene, version, camera and any object being placed. To keep the browser's memory down, the viewer shows scenes with more than 500k Gaussians as a merged copy of about 500k (made the first time a version is opened, 10 to 25 s on the test scenes, then cached under `light/`); downloads, edits and placement use the full scene.
   - **History:** every version with date, mode, prompt, model and the version it was made from. Click a row to open that version. "Prompt log" also lists the 2D previews.
   - **Objects:** a table of the objects in the open version and those generated for the scene. Click **Hide**/**Show** to drop an object from the view only (downloads always contain every object). Click **Add** on a generated object to place another copy. Click a placed object's name to move, turn, tilt or resize it; "Save as new version" re-places it there, the other objects stay put. To make a new object, describe it, or upload a photo of it (PNG, JPG or WebP up to 20 MB; the text then only names it), and generate it (a few minutes). Photos of one object on a plain background work best. Then click the scene to put its base on that spot, drag it to move it, Shift-drag to turn it, or use the sliders. "Show object" hides it while you look around; "Cancel" saves nothing.
