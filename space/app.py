@@ -2,7 +2,8 @@
 
 Run locally:  python space/app.py
 Secrets (Space settings): MODAL_TOKEN_ID, MODAL_TOKEN_SECRET, HF_TOKEN, SPLAT_STUDIO_DATASET;
-optional GOOGLE_SERVICE_ACCOUNT_JSON and DRIVE_INBOX_FOLDER_ID for the Drive inbox.
+optional GOOGLE_SERVICE_ACCOUNT_JSON and DRIVE_INBOX_FOLDER_ID for the Drive inbox (or,
+without keys, a public folder named in the dataset's drive_inbox/config.json).
 Without SPLAT_STUDIO_DATASET the app stores jobs in ./local_data (UI work only; the
 Modal job reads from HF Hub, so reconstructions cannot finish in that mode).
 """
@@ -111,7 +112,7 @@ OBJECTS = JobManager(STORE, prefix="objects", timeout_s=OBJECT_TIMEOUT_S)
 PREVIEWS = JobManager(STORE, prefix="previews", timeout_s=PREVIEW_TIMEOUT_S)
 EDITS = JobManager(STORE, prefix="edits", timeout_s=EDIT_TIMEOUT_S)
 try:
-    INBOX = drive.inbox_from_env(dict(os.environ))  # add-drive-inbox; None without secrets
+    INBOX = drive.inbox_from_env(dict(os.environ), STORE)  # add-drive-inbox; None if unset
 except Exception as e:  # a broken key must not stop the Space
     print(f"Drive inbox disabled: {e!r}")
     INBOX = None
@@ -2351,7 +2352,7 @@ def on_create_drive(item_id: str | None, steps, frames, max_side):
     try:
         INBOX.mark_used(item.id)
     except Exception as e:
-        msg += f" The item could not be moved to `used` in Drive ({type(e).__name__})."
+        msg += f" The item could not be marked as used ({type(e).__name__})."
     return msg, jobs_table(), *drive_list()
 
 

@@ -136,6 +136,72 @@ def test_folder_id_from_link() -> None:
     assert folder_id(" abc ") == "abc"
 
 
-def test_no_secrets_no_inbox() -> None:
+def test_inbox_from_env(tmp_path: Path) -> None:
+    from splat_studio.space.jobs import LocalStore
+
+    store = LocalStore(tmp_path)
     assert drive.inbox_from_env({}) is None
-    assert drive.inbox_from_env({"DRIVE_INBOX_FOLDER_ID": "x"}) is None
+    assert drive.inbox_from_env({}, store) is None
+    store.write_json(drive.CONFIG_PATH, {"folder": "https://drive.google.com/drive/folders/abc"})
+    inbox = drive.inbox_from_env({}, store)
+    assert isinstance(inbox.api, drive.PublicDrive) and inbox.folder_id == "abc"
+    assert inbox.store is store
+    assert drive.inbox_from_env({"DRIVE_INBOX_FOLDER_ID": "x"}).folder_id == "x"
+
+
+VIEW = """<html><body><div class="flip-entries">
+<div class="flip-entry" id="entry-1AbC_folder" tabindex="0" role="link">
+<div class="flip-entry-info">
+<a href="https://drive.google.com/drive/folders/1AbC_folder" target="_blank">
+<div class="flip-entry-thumb"></div><div class="flip-entry-title">Bridge &amp; river</div></a>
+</div><div class="flip-entry-last-modified"><div>Nov 28</div></div></div>
+<div class="flip-entry" id="entry-9xY-video" tabindex="0" role="link"><div class="flip-entry-info">
+<a href="https://drive.google.com/file/d/9xY-video/view?usp=drive_web" target="_blank">
+<div class="flip-entry-title">garden.MOV</div></a></div></div>
+</div></body></html>"""
+
+
+def test_parse_public_folder_view() -> None:
+    assert drive.parse_folder_view(VIEW) == [
+        {"id": "1AbC_folder", "name": "Bridge & river", "mimeType": FOLDER},
+        {"id": "9xY-video", "name": "garden.MOV", "mimeType": ""},
+    ]
+    assert drive.parse_folder_view("<html>nothing</html>") == []
+
+
+class PublicFake(FakeDrive):
+    """Like PublicDrive: no sizes, no dates, no moving."""
+
+    def children(self, folder_id: str) -> list[dict]:
+        return [
+            {"id": f["id"], "name": f["name"], "mimeType": f["mimeType"]}
+            for f in self.files.values()
+            if f["parent"] == folder_id
+        ]
+
+    def move(self, *a):
+        raise NotImplementedError
+
+
+def test_public_mode_settles_by_count_and_records_used(tmp_path: Path) -> None:
+    from splat_studio.space.jobs import LocalStore
+
+    fake, now = PublicFake(), [NOW]
+    store = LocalStore(tmp_path)
+    inbox = Inbox(fake, "inbox", clock=lambda: now[0], store=store)
+    video = fake.add("inbox", "garden.mov")
+    folder = _photos(fake, "Bridge", 20)
+    items = {i.name: i for i in inbox.items()}
+    assert items["garden.mov"].usable and items["garden.mov"].label() == "garden.mov (video)"
+    assert items["Bridge"].arriving  # first seen: wait until the count holds still
+    now[0] += 100
+    fake.add(folder, "IMG_late.jpg")
+    assert {i.name: i for i in inbox.items()}["Bridge"].arriving  # count changed
+    now[0] += drive.SETTLE_S + 1
+    bridge = {i.name: i for i in inbox.items()}["Bridge"]
+    assert bridge.usable and bridge.count == 21
+    item, paths = inbox.fetch(video, tmp_path / "dl")
+    assert item.kind == "video" and paths[0].is_file()
+    inbox.mark_used(video)
+    assert store.read_json(drive.USED_PATH) == {"ids": [video]}
+    assert [i.name for i in inbox.items()] == ["Bridge"]
