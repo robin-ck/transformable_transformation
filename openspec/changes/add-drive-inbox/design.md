@@ -5,6 +5,9 @@
 - Space secrets: `GOOGLE_SERVICE_ACCOUNT_JSON` (the key file's content) and `DRIVE_INBOX_FOLDER_ID` (from the folder's URL). Scope `https://www.googleapis.com/auth/drive`, limited in practice to what is shared with the account.
 - Files stay owned by the user, so the service account's lack of own storage does not matter.
 
+## Without keys (`PublicDrive`, added 2026-11-28)
+The user could not reach the Space settings, so the Space also works with a folder shared as "anyone with the link" and no secrets. The folder id is read from `drive_inbox/config.json` in the dataset (or DRIVE_INBOX_FOLDER_ID). Listing uses `https://drive.google.com/embeddedfolderview?id=<id>` and downloads use `https://drive.usercontent.google.com/download?id=<id>&export=download&confirm=t`. Neither is an official API; both were written without a live test (the sandbox could not reach Drive), so the first check is on the deployed Space. The view has no sizes or dates, so a photo subfolder is "arriving" until its count has held for `SETTLE_S`, and size limits are checked after download. Files cannot be moved, so used ids go to `drive_inbox/used.json`. With GOOGLE_SERVICE_ACCOUNT_JSON set, the API path below is used instead.
+
 ## Listing (`drive.py`)
 - `list_inbox()` returns `InboxItem(id, name, kind, size, count, last_added, arriving)`:
   - a video file directly in the inbox (`.mp4`, `.mov`) is one item;

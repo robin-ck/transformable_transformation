@@ -16,3 +16,8 @@
   - ruff clean; 279 passed, 2 skipped.
 - [ ] 3.2 On a phone: a video and a photo subfolder through the Drive app, app closed during upload; check whether iPhone photos arrive as HEIC (design, open questions); for now HEIC files are listed as not usable with a tip to switch the camera to Most Compatible
 - [x] 3.3 README: Drive setup and phone use
+
+## 4. Without keys
+- [x] 4.1 `PublicDrive` (public folder view and download links), used items in `drive_inbox/used.json`, folder from `drive_inbox/config.json`; tests with a parsed sample page and a fake without sizes or dates
+- [x] 4.2 `drive_inbox/config.json` written to the dataset with the inbox folder
+- [ ] 4.3 On the deployed Space: the list shows the folder's items; one video goes through

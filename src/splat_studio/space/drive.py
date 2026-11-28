@@ -5,13 +5,20 @@ directly in the inbox is one item; a subfolder is one item (its photos, or a sin
 The Space lists the items, downloads the one the user picks, and moves it to the inbox's
 `used` subfolder once its job has started.
 
-`GoogleDrive` talks to the Drive REST API v3 with a service account; tests use a fake
-`DriveApi`. Secrets: GOOGLE_SERVICE_ACCOUNT_JSON (key file content), DRIVE_INBOX_FOLDER_ID.
+Two ways to reach the folder (tests use a fake `DriveApi`):
+- `GoogleDrive`: the Drive REST API v3 with a service account. Secrets:
+  GOOGLE_SERVICE_ACCOUNT_JSON (key file content) and DRIVE_INBOX_FOLDER_ID.
+- `PublicDrive`: no keys, for a folder shared as "anyone with the link". It reads Drive's
+  public folder view and download links (not an official API, so it can break), cannot
+  move files, and so records used items in the dataset (`drive_inbox/used.json`). The
+  folder comes from DRIVE_INBOX_FOLDER_ID or `drive_inbox/config.json` in the dataset.
 """
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +36,8 @@ SETTLE_S = 120.0  # a photo subfolder with a file newer than this is still arriv
 API = "https://www.googleapis.com/drive/v3"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 CHUNK = 8 * 1024 * 1024
+CONFIG_PATH = "drive_inbox/config.json"  # {"folder": "<id or link>"}
+USED_PATH = "drive_inbox/used.json"  # {"ids": [...]}, PublicDrive only
 
 
 class DriveApi(Protocol):
@@ -60,11 +69,11 @@ class InboxItem:
         return self.kind != "unusable" and not self.arriving
 
     def label(self) -> str:
-        size = _size(self.size)
+        size = f", {_size(self.size)}" if self.size else ""  # PublicDrive has no sizes
         if self.kind == "video":
-            return f"{self.name} (video, {size})"
+            return f"{self.name} (video{size})"
         if self.kind == "photos":
-            return f"{self.name} ({self.count} photos, {size})"
+            return f"{self.name} ({self.count} photos{size})"
         return self.name
 
 
@@ -99,9 +108,31 @@ class Inbox:
     """The items in one Drive folder, as the New scene tab lists them."""
 
     def __init__(
-        self, api: DriveApi, folder_id: str, clock: Callable[[], float] = time.time
+        self,
+        api: DriveApi,
+        folder_id: str,
+        clock: Callable[[], float] = time.time,
+        store=None,
     ) -> None:
-        self.api, self.folder_id, self.clock = api, folder_id, clock
+        """With `store` (a jobs.Store), used items are recorded there instead of moved."""
+        self.api, self.folder_id, self.clock, self.store = api, folder_id, clock, store
+        # Without creation times (PublicDrive): when each subfolder's file count last changed.
+        self._seen: dict[str, tuple[int, float]] = {}
+
+    def _used_ids(self) -> set[str]:
+        if self.store is None:
+            return set()
+        return set((self.store.read_json(USED_PATH) or {}).get("ids", []))
+
+    def _arriving(self, folder_id: str, files: list[dict], newest: float) -> bool:
+        now = self.clock()
+        if any(f.get("createdTime") for f in files):
+            return now - newest < SETTLE_S
+        count, since = self._seen.get(folder_id, (-1, now))
+        if count != len(files):
+            since = now
+            self._seen[folder_id] = (len(files), since)
+        return now - since < SETTLE_S
 
     def _folder_item(self, folder: dict) -> InboxItem:
         files = [f for f in self.api.children(folder["id"]) if f.get("mimeType") != FOLDER]
@@ -111,7 +142,7 @@ class Inbox:
         newest = max((_created(f) for f in files), default=_created(folder))
         item = InboxItem(
             folder["id"], folder["name"], "photos", last_added=newest, folder=True,
-            arriving=self.clock() - newest < SETTLE_S, reason=_skipped(other),
+            arriving=self._arriving(folder["id"], files, newest), reason=_skipped(other),
         )  # fmt: skip
         if videos and photos:
             item.kind, item.reason = "unusable", "Has both videos and photos; use one or the other."
@@ -129,8 +160,10 @@ class Inbox:
 
     def items(self) -> list[InboxItem]:
         """Every item in the inbox (newest first), including unusable and arriving ones."""
-        out = []
+        out, used = [], self._used_ids()
         for f in self.api.children(self.folder_id):
+            if f["id"] in used:
+                continue
             if f.get("mimeType") == FOLDER:
                 if f["name"] != USED:
                     out.append(self._folder_item(f))
@@ -176,7 +209,12 @@ class Inbox:
         return item, paths
 
     def mark_used(self, item_id: str) -> None:
-        """Move an item into the inbox's `used` subfolder (created when missing)."""
+        """Move an item into the inbox's `used` subfolder (created when missing), or with a
+        store, record it there."""
+        if self.store is not None:
+            ids = sorted(self._used_ids() | {item_id})
+            self.store.write_json(USED_PATH, {"ids": ids})
+            return
         used = next(
             (f["id"] for f in self.api.children(self.folder_id)
              if f.get("mimeType") == FOLDER and f["name"] == USED),
@@ -248,12 +286,86 @@ class GoogleDrive:
         return self._check(r).json()["id"]
 
 
-def inbox_from_env(env: dict) -> Inbox | None:
-    """The configured inbox, or None when either Drive secret is missing."""
-    key, folder = env.get("GOOGLE_SERVICE_ACCOUNT_JSON"), env.get("DRIVE_INBOX_FOLDER_ID")
-    if not key or not folder:
+_ENTRY = re.compile(
+    r'<div class="flip-entry" id="entry-([\w-]+)".*?<a href="([^"]+)".*?'
+    r'<div class="flip-entry-title">(.*?)</div>',
+    re.S,
+)
+
+
+def parse_folder_view(page: str) -> list[dict]:
+    """Entries of Drive's public folder view (`embeddedfolderview`): id, name, mimeType."""
+    out = []
+    for fid, href, title in _ENTRY.findall(page):
+        mime = FOLDER if "/folders/" in href else ""
+        out.append({"id": fid, "name": html.unescape(title).strip(), "mimeType": mime})
+    return out
+
+
+class PublicDrive:
+    """`DriveApi` for a folder shared as "anyone with the link", without keys.
+
+    Uses Drive's public folder view and download links. They are not an official API:
+    Google may change them, the view may list only the first entries of a big folder, and
+    it gives no sizes or dates. It cannot move files (`Inbox` records used items instead).
+    """
+
+    VIEW = "https://drive.google.com/embeddedfolderview"
+    DOWNLOAD = "https://drive.usercontent.google.com/download"
+
+    def __init__(self, session=None) -> None:
+        self._session = session
+
+    @property
+    def session(self):
+        if self._session is None:  # requests is imported on first use only
+            import requests
+
+            self._session = requests.Session()
+            self._session.headers["User-Agent"] = "Mozilla/5.0 (splat-studio)"
+        return self._session
+
+    def children(self, folder_id: str) -> list[dict]:
+        r = self.session.get(self.VIEW, params={"id": folder_id}, timeout=60)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Drive folder view {r.status_code}; is the folder shared?")
+        return parse_folder_view(r.text)
+
+    def download(self, file_id: str, dest: Path) -> None:
+        params = {"id": file_id, "export": "download", "confirm": "t"}
+        with self.session.get(self.DOWNLOAD, params=params, stream=True, timeout=300) as r:
+            if r.status_code >= 400 or "text/html" in r.headers.get("Content-Type", ""):
+                raise RuntimeError(
+                    f"Drive refused the download of {dest.name} ({r.status_code}): the file "
+                    "may not be shared, or its daily download limit is reached."
+                )
+            with open(dest, "wb") as out:
+                for chunk in r.iter_content(CHUNK):
+                    out.write(chunk)
+
+    def move(self, file_id: str, old_parent: str, new_parent: str) -> None:
+        raise NotImplementedError("PublicDrive cannot move files")
+
+    def create_folder(self, name: str, parent: str) -> str:
+        raise NotImplementedError("PublicDrive cannot create folders")
+
+
+def inbox_from_env(env: dict, store=None) -> Inbox | None:
+    """The configured inbox, or None when no folder is set.
+
+    With GOOGLE_SERVICE_ACCOUNT_JSON: the Drive API. Otherwise, with a folder from
+    DRIVE_INBOX_FOLDER_ID or the dataset's `drive_inbox/config.json`: `PublicDrive`, which
+    records used items in `store`.
+    """
+    folder = env.get("DRIVE_INBOX_FOLDER_ID")
+    if not folder and store is not None:
+        folder = (store.read_json(CONFIG_PATH) or {}).get("folder")
+    if not folder:
         return None
-    return Inbox(GoogleDrive(json.loads(key)), folder_id(folder))
+    key = env.get("GOOGLE_SERVICE_ACCOUNT_JSON")
+    if key:
+        return Inbox(GoogleDrive(json.loads(key)), folder_id(folder))
+    return Inbox(PublicDrive(), folder_id(folder), store=store)
 
 
 def folder_id(value: str) -> str:
