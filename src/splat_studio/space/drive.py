@@ -314,10 +314,16 @@ class PublicDrive:
     DOWNLOAD = "https://drive.usercontent.google.com/download"
 
     def __init__(self, session=None) -> None:
-        import requests
+        self._session = session
 
-        self.session = session or requests.Session()
-        self.session.headers.setdefault("User-Agent", "Mozilla/5.0 (splat-studio)")
+    @property
+    def session(self):
+        if self._session is None:  # requests is imported on first use only
+            import requests
+
+            self._session = requests.Session()
+            self._session.headers["User-Agent"] = "Mozilla/5.0 (splat-studio)"
+        return self._session
 
     def children(self, folder_id: str) -> list[dict]:
         r = self.session.get(self.VIEW, params={"id": folder_id}, timeout=60)
