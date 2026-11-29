@@ -37,7 +37,8 @@ API = "https://www.googleapis.com/drive/v3"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 CHUNK = 8 * 1024 * 1024
 CONFIG_PATH = "drive_inbox/config.json"  # {"folder": "<id or link>"}
-USED_PATH = "drive_inbox/used.json"  # {"ids": [...]}, PublicDrive only
+USED_PATH = "drive_inbox/used.json"  # {"ids": [...], "jobs": {id: job_id}}, PublicDrive only
+JOB_PATH = "jobs/{}/job.json"  # where jobs.JobManager keeps a scene job
 
 
 class DriveApi(Protocol):
@@ -119,10 +120,20 @@ class Inbox:
         # Without creation times (PublicDrive): when each subfolder's file count last changed.
         self._seen: dict[str, tuple[int, float]] = {}
 
+    def _used(self) -> dict:
+        return (self.store.read_json(USED_PATH) or {}) if self.store is not None else {}
+
     def _used_ids(self) -> set[str]:
-        if self.store is None:
-            return set()
-        return set((self.store.read_json(USED_PATH) or {}).get("ids", []))
+        """Used items, without those whose scene job failed (they can be picked again)."""
+        used = self._used()
+        jobs = used.get("jobs", {})
+        return {i for i in used.get("ids", []) if not self._failed(jobs.get(i))}
+
+    def _failed(self, job_id: str | None) -> bool:
+        if not job_id:
+            return False
+        job = self.store.read_json(JOB_PATH.format(job_id)) or {}
+        return job.get("status") == "failed"
 
     def _arriving(self, folder_id: str, files: list[dict], newest: float) -> bool:
         now = self.clock()
@@ -208,12 +219,17 @@ class Inbox:
             paths.append(path)
         return item, paths
 
-    def mark_used(self, item_id: str) -> None:
+    def mark_used(self, item_id: str, job_id: str | None = None) -> None:
         """Move an item into the inbox's `used` subfolder (created when missing), or with a
-        store, record it there."""
+        store, record it there with the `job_id` that used it: if that job fails, the item
+        shows up in the inbox again."""
         if self.store is not None:
-            ids = sorted(self._used_ids() | {item_id})
-            self.store.write_json(USED_PATH, {"ids": ids})
+            used = self._used()
+            ids = sorted(set(used.get("ids", [])) | {item_id})
+            jobs = used.get("jobs", {})
+            if job_id:
+                jobs[item_id] = job_id
+            self.store.write_json(USED_PATH, {"ids": ids, "jobs": jobs} if jobs else {"ids": ids})
             return
         used = next(
             (f["id"] for f in self.api.children(self.folder_id)

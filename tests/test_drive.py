@@ -205,3 +205,20 @@ def test_public_mode_settles_by_count_and_records_used(tmp_path: Path) -> None:
     inbox.mark_used(video)
     assert store.read_json(drive.USED_PATH) == {"ids": [video]}
     assert [i.name for i in inbox.items()] == ["Bridge"]
+
+
+def test_item_of_a_failed_job_comes_back(tmp_path: Path) -> None:
+    from splat_studio.space.jobs import LocalStore
+
+    fake, store = PublicFake(), LocalStore(tmp_path)
+    inbox = Inbox(fake, "inbox", clock=lambda: NOW, store=store)
+    video = fake.add("inbox", "garden.mov")
+    store.write_json(drive.JOB_PATH.format("j1"), {"status": "running"})
+    inbox.mark_used(video, "j1")
+    assert store.read_json(drive.USED_PATH) == {"ids": [video], "jobs": {video: "j1"}}
+    assert inbox.items() == []
+    store.write_json(drive.JOB_PATH.format("j1"), {"status": "failed"})
+    assert [i.name for i in inbox.items()] == ["garden.mov"]  # failed: pick it again
+    store.write_json(drive.JOB_PATH.format("j2"), {"status": "done"})
+    inbox.mark_used(video, "j2")  # the retry replaces the failed job
+    assert inbox.items() == []

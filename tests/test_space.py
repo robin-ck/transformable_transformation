@@ -199,7 +199,8 @@ def test_create_defaults_to_standard(setup) -> None:
     "settings, match",
     [({"steps": 500}, "between 1000 and 30000"), ({"steps": 30000}, "limit for one scene")],
 )
-def test_create_refuses_bad_settings_before_upload(setup, settings, match) -> None:
+def test_create_refuses_bad_settings_before_upload(setup, settings, match, monkeypatch) -> None:
+    monkeypatch.setattr(scene_settings, "MAX_S", 45 * 60)  # the limits all fit under 4 h
     store, client, _clock, mgr, _upload = setup
     photos = validate_upload(_files(store.root.parent / "many", 300))
     with pytest.raises(ValueError, match=match):
