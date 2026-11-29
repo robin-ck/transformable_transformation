@@ -68,7 +68,7 @@ TRAIN_STEP_S = 359.0 / 7000  # one step at 1,600 px while the scene still grows
 GROWN_AFTER = 7000  # steps after this run on more Gaussians (gsplat adds them until 15k)
 GROWN_FACTOR = 1.5  # how much slower those steps are; a guess, not measured
 SAVING_S = 30.0  # export, upload and downloading the inputs
-MAX_S = 45 * 60  # refuse longer estimates; the job's hard timeout is 60 min
+MAX_S = 4 * 60 * 60  # refuse longer estimates; the job's hard timeout is 5 h
 
 
 def estimate_breakdown(settings: dict | None, photos: int | None = None) -> dict[str, float]:

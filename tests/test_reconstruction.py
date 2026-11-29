@@ -114,7 +114,8 @@ def test_scene_estimate_uses_photo_count() -> None:
     assert photos["frames"] == 0 and photos["poses"] > video["poses"]
 
 
-def test_scene_time_limit() -> None:
+def test_scene_time_limit(monkeypatch) -> None:
+    monkeypatch.setattr(scene_settings, "MAX_S", 45 * 60)  # the limits all fit under 4 h
     longest = {"steps": 30000, "frames": 300, "max_side": 1600}
     with pytest.raises(ValueError, match="lower the frames"):
         scene_settings.check_time(longest)
@@ -123,7 +124,8 @@ def test_scene_time_limit() -> None:
     assert scene_settings.check_time({"steps": 30000, "max_side": 1200}) < scene_settings.MAX_S
 
 
-def test_pipeline_refuses_bad_settings_before_work(tmp_path: Path) -> None:
+def test_pipeline_refuses_bad_settings_before_work(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(scene_settings, "MAX_S", 45 * 60)
     inp = tmp_path / "in"
     inp.mkdir()
     (inp / "v.mp4").touch()

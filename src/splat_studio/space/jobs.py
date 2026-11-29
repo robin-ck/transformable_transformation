@@ -40,7 +40,7 @@ from splat_studio.reconstruction import settings as scene_settings
 from .validation import ValidUpload
 
 FINAL = {"done", "failed"}
-TRAIN_TIMEOUT_S = 60 * 60  # keep in sync with modal_app/app.py
+TRAIN_TIMEOUT_S = 5 * 60 * 60  # keep in sync with modal_app/app.py
 OBJECT_TIMEOUT_S = 15 * 60  # keep in sync with modal_app/app.py
 PREVIEW_TIMEOUT_S = 10 * 60  # keep in sync with modal_app/app.py
 EDIT_TIMEOUT_S = 30 * 60  # keep in sync with modal_app/app.py

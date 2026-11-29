@@ -24,7 +24,7 @@ APP_NAME = "splat-studio"
 GSPLAT_VERSION = "1.5.3"  # pin; check https://github.com/nerfstudio-project/gsplat/releases
 GSPLAT_DIR = "/opt/gsplat"
 TRAIN_GPU = "A10G"  # with CPU_CORES: keep in sync with splat_studio/reconstruction/settings.py
-TRAIN_TIMEOUT_S = 60 * 60  # hard cap per job to protect the monthly credit
+TRAIN_TIMEOUT_S = 5 * 60 * 60  # hard cap per job to protect the monthly credit
 CPU_CORES = 4.0
 
 # gsplat is built from source with its CUDA kernels. The prebuilt 1.5.3 wheels exist only

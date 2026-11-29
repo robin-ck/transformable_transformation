@@ -2350,7 +2350,7 @@ def on_create_drive(item_id: str | None, steps, frames, max_side):
         return msg, jobs_table(), *drive_list(item_id)
     msg = f"**Job {job.job_id} started** from {item.name}. It appears in the list below."
     try:
-        INBOX.mark_used(item.id)
+        INBOX.mark_used(item.id, job.job_id)
     except Exception as e:
         msg += f" The item could not be marked as used ({type(e).__name__})."
     return msg, jobs_table(), *drive_list()
