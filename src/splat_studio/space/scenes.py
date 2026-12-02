@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import prompt_log
 from .jobs import FINAL, Job, JobManager, Store
+from .viewer import UP_DIRECTIONS, remember_up
 
 MAX_NAME = 80
 MAX_NOTES = 2000
@@ -64,6 +65,21 @@ def set_details(manager: JobManager, scene_id: str, name: str | None, notes: str
         raise SceneError("Pick a finished scene first.")
     job.name, job.notes = clean_name(name), clean_notes(notes)
     manager.store.write_json(f"{manager.prefix}/{job.job_id}/job.json", asdict(job))
+    return job
+
+
+def set_up(manager: JobManager, scene_id: str, up: str | None) -> Job:
+    """Save a scene's up direction ("+z", "-z", "+y", ...) in its `job.json`, so the
+    viewer shows it that way for everyone. Raises SceneError."""
+    up = (up or "").strip().lower()
+    if up not in UP_DIRECTIONS:
+        raise SceneError(f"Unknown up direction {up!r}.")
+    job = manager.get(scene_id) if scene_id else None
+    if job is None or job.status != "done":
+        raise SceneError("Pick a finished scene first.")
+    job.up = None if up == "+z" else up
+    manager.store.write_json(f"{manager.prefix}/{job.job_id}/job.json", asdict(job))
+    remember_up(job.job_id, up)
     return job
 
 

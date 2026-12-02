@@ -87,6 +87,24 @@ def test_set_details_needs_a_finished_scene(store: LocalStore) -> None:
             scenes.set_details(mgr, sid, "x", "")
 
 
+def test_set_up_saves_and_viewer_reads_it(store: LocalStore) -> None:
+    from splat_studio.space import viewer
+
+    viewer._UP_CACHE.clear()
+    mgr = JobManager(store)
+    assert viewer.scene_up(store, SCENE) == viewer.DEFAULT_UP  # nothing saved yet
+    job = scenes.set_up(mgr, SCENE, "-Z")
+    assert job.up == "-z" and mgr.get(SCENE).up == "-z"
+    assert viewer.scene_up(store, SCENE) == (0.0, 0.0, -1.0)
+    viewer._UP_CACHE.clear()  # a restarted Space reads it from job.json
+    assert viewer.scene_up(store, SCENE) == (0.0, 0.0, -1.0)
+    assert scenes.set_up(mgr, SCENE, "+z").up is None
+    with pytest.raises(scenes.SceneError, match="Unknown"):
+        scenes.set_up(mgr, SCENE, "sideways")
+    with pytest.raises(scenes.SceneError, match="finished scene"):
+        scenes.set_up(mgr, "missing", "-z")
+
+
 def test_old_job_json_has_no_name() -> None:
     old = {"job_id": SCENE, "kind": "video", "summary": "v.mp4", "created_at": 1.0}
     job = Job.from_dict(old)
