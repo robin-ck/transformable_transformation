@@ -225,7 +225,7 @@ def test_stop_cancels_and_marks_stopped(setup) -> None:
     assert manager.list()[0].error["code"] == "stopped"
 
 
-def test_stop_leaves_finished_job_and_survives_cancel_error(setup) -> None:
+def test_stop_leaves_finished_job_and_keeps_job_when_cancel_fails(setup) -> None:
     store, client, clock, manager, upload = setup
     done = manager.create(upload)
     client.results[done.call_id] = {"status": "done", "scene_path": "scenes/x/v1"}
@@ -239,7 +239,9 @@ def test_stop_leaves_finished_job_and_survives_cancel_error(setup) -> None:
         raise RuntimeError("gone")
 
     client.cancel = broken
-    assert manager.stop(other.job_id).error["code"] == "stopped"
+    with pytest.raises(RuntimeError):
+        manager.stop(other.job_id)
+    assert manager.get(other.job_id).status == "queued"
     assert manager.stop("nope") is None
 
 

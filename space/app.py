@@ -279,7 +279,12 @@ def on_stop_job(job_id: str | None, current: str | None):
     """Cancel the picked job on Modal. Outputs: status, jobs table, picker, picked id,
     stop button, then the Drive outputs (a stopped Drive job's item returns to the inbox).
     """
-    job = JOBS.stop(job_id) if job_id else None
+    try:
+        job = JOBS.stop(job_id) if job_id else None
+    except Exception as e:
+        raise gr.Error(
+            f"Could not stop job {job_id}; it may still be running. Try again. ({e!r})"[:300]
+        ) from e
     if job is None:
         msg = "**No job picked.** Click a queued or running job in the list first."
     elif job.error and job.error.get("code") == "stopped":
