@@ -211,6 +211,7 @@ class Job:
     params: dict[str, Any] = field(default_factory=dict)  # e.g. prompt, seed, scene
     name: str | None = None  # scenes only: set by the user, shown instead of the job id
     notes: str = ""  # scenes only: free text from the user
+    up: str | None = None  # scenes only: up direction in the viewer, e.g. "-z" (None: "+z")
 
     def elapsed(self, now: float) -> float:
         return (self.finished_at or now) - self.created_at

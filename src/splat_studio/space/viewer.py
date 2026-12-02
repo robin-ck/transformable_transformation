@@ -19,8 +19,10 @@ centre, and orbiting still works afterwards. These keys replace the library's ow
 
 Up direction: scenes are assumed z-up, but some come out upside down or on their
 side. The "Up" button (or the U key) cycles the up direction through +z, -z, +y, -y,
-+x and -x; orbiting, walking and "Reset view" follow it, and with a `view_key` the
-choice is kept in the browser's localStorage for that scene.
++x and -x; orbiting, walking and "Reset view" follow it. The page posts
+`{type: "up_changed", up: "-z"}` to the Space, which saves it with the scene (`Job.up`,
+see `scenes.set_up`), so the scene opens that way for everyone. Placing objects still
+assumes z-up.
 
 Look mode: the "Look" button (or the L key) switches left-drag from orbiting around
 the centre to turning the camera where it stands: sideways drags turn it about the
@@ -85,6 +87,31 @@ SPLAT_RECORD_BYTES = 32  # see reconstruction/export.py
 # gsplat's simple_trainer normalises the world so that +z points up (it averages the
 # training cameras' up vectors), so scenes from our pipeline are z-up.
 DEFAULT_UP = (0.0, 0.0, 1.0)
+UP_DIRECTIONS = {
+    "+z": (0.0, 0.0, 1.0),
+    "-z": (0.0, 0.0, -1.0),
+    "+y": (0.0, 1.0, 0.0),
+    "-y": (0.0, -1.0, 0.0),
+    "+x": (1.0, 0.0, 0.0),
+    "-x": (-1.0, 0.0, 0.0),
+}
+# Scene id -> saved up direction, so opening a scene does not read its job.json each time.
+_UP_CACHE: dict[str, str] = {}
+
+
+def remember_up(scene_id: str, up: str) -> None:
+    _UP_CACHE[scene_id] = up
+
+
+def scene_up(store, scene_id: str) -> tuple[float, float, float]:
+    """Up direction saved for a scene (`Job.up` in `jobs/<id>/job.json`), else +z."""
+    if scene_id not in _UP_CACHE:
+        try:
+            data = store.read_json(f"jobs/{scene_id}/job.json") or {}
+        except Exception:  # network trouble: show the scene z-up rather than fail
+            return DEFAULT_UP
+        _UP_CACHE[scene_id] = str(data.get("up") or "+z")
+    return UP_DIRECTIONS.get(_UP_CACHE[scene_id], DEFAULT_UP)
 
 
 @dataclass(frozen=True)
@@ -302,8 +329,8 @@ _PAGE = """<!doctype html>
     data-act2="lookD">&#x2195;</button>
   <button data-act="up" title="Go up (E)">&#x2191;</button>
 </div>
-<div id="help">Drag: orbit (L: look around) · Right-drag: pan · Wheel: zoom · WASD: walk · Q/E: down/up ·
-  Arrows: turn/look · U: flip up · Shift: fast · R: reset</div>
+<div id="help">Drag: orbit (L: look around) · Right-drag: pan · Wheel: zoom ·
+  WASD: walk · Q/E: down/up · Arrows: turn/look · U: flip up · Shift: fast · R: reset</div>
 <div id="placehelp"></div>
 <script type="module">
 const cfg = __CONFIG__;
@@ -335,14 +362,9 @@ const clickHandlers = [];
 
 // Last view (see the module docstring): {position, lookAt} per scene in localStorage.
 const viewKey = cfg.viewKey ? "splat-studio-view:" + cfg.viewKey : null;
-// Up direction (see the module docstring), kept per scene.
+// Up direction (see the module docstring); the Space saves it with the scene.
 const UPS = [[0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0]];
-const UP_NAMES = ["+Z", "-Z", "+Y", "-Y", "+X", "-X"];
-const upKey = cfg.viewKey ? "splat-studio-up:" + cfg.viewKey : null;
-try {
-  const i = Number(upKey ? localStorage.getItem(upKey) : NaN);
-  if (Number.isInteger(i) && i > 0 && i < UPS.length) cfg.up = UPS[i];
-} catch (err) { /* storage blocked: keep the default */ }
+const UP_NAMES = ["+z", "-z", "+y", "-y", "+x", "-x"];
 const upIndex = () => {
   const i = UPS.findIndex((u) => u.every((c, k) => Math.abs(c - cfg.up[k]) < 1e-6));
   return i < 0 ? 0 : i;
@@ -679,14 +701,14 @@ try {
   };
   document.getElementById("reset").addEventListener("click", reset);
   const flipBtn = document.getElementById("flip");
-  flipBtn.textContent = "Up: " + UP_NAMES[upIndex()];
+  flipBtn.textContent = "Up: " + UP_NAMES[upIndex()].toUpperCase();
   const flip = () => {
     const c = viewer.camera, o = viewer.controls;
     if (!c || !o) return;
     const i = (upIndex() + 1) % UPS.length;
     cfg.up = UPS[i];
-    flipBtn.textContent = "Up: " + UP_NAMES[i];
-    try { if (upKey) localStorage.setItem(upKey, String(i)); } catch (err) { /* ignore */ }
+    flipBtn.textContent = "Up: " + UP_NAMES[i].toUpperCase();
+    window.parent.postMessage({ type: "up_changed", up: UP_NAMES[i] }, "*");
     const up = new THREE.Vector3(...cfg.up);
     c.up.copy(up);
     // Looking straight along the new up would stop the orbit controls: step sideways.
@@ -827,11 +849,12 @@ def scene_html(
             return placeholder(f"No object file found in {object_path}.", height)
         obj = {"url": file_url(obj_splat), **(placement or {})}
     positions = splat_positions(splat)
-    # A camera passed in (a reload) wins; otherwise start at the view saved in the browser.
-    restore_view = camera is None
-    camera = camera or camera_for(positions)
     parts = scene_path.split("/")
     view_key = parts[1] if len(parts) > 1 and parts[0] == "scenes" else scene_path
+    up = scene_up(store, parts[1]) if view_key != scene_path else DEFAULT_UP
+    # A camera passed in (a reload) wins; otherwise start at the view saved in the browser.
+    restore_view = camera is None
+    camera = Camera(camera.position, camera.look_at, up) if camera else camera_for(positions, up)
     try:  # the browser gets a lighter copy of big scenes (see `light`)
         shown = light_splat(splat, Path(store.file_dir) / "light")
     except Exception:  # memory, disk or a bad file: show the full scene instead
