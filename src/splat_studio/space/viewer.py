@@ -10,6 +10,13 @@ Navigation comes from Three.js OrbitControls: left drag orbits, right drag (or
 two-finger drag) pans, wheel (or pinch) zooms. "Reset view" (or the R key) returns
 to the start camera.
 
+Walking (keyboard and on-screen pad): W/S or the pad's arrows move forward and back
+along the view, A/D step sideways, Q/E go down and up, Left/Right turn the view in
+place, Up/Down tilt it; Shift moves three times faster. Moving shifts the orbit centre
+along with the camera, so you can walk through the scene instead of stopping at the
+centre, and orbiting still works afterwards. These keys replace the library's own
+(screen panning on WASD, camera roll on the arrows).
+
 Placement mode (task 4.2): a second `.splat` (a generated object) is loaded next to
 the scene with its own position, rotation (turn about the up axis, tilt about the
 object's x and y axes) and size. The page listens for
@@ -227,6 +234,13 @@ _PAGE = """<!doctype html>
   #bar button { background: rgba(20,24,32,.8); color: #e6e9ef; border: 1px solid #4a5263;
     border-radius: 6px; padding: 6px 10px; cursor: pointer; font: inherit; }
   #bar button:hover { background: rgba(40,46,60,.9); }
+  #pad { position: absolute; right: 10px; bottom: 10px; z-index: 10; display: grid;
+    grid-template-columns: repeat(3, 34px); gap: 4px; user-select: none; }
+  #pad button { width: 34px; height: 34px; padding: 0; background: rgba(20,24,32,.75);
+    color: #e6e9ef; border: 1px solid #4a5263; border-radius: 6px; cursor: pointer;
+    font: 16px system-ui, sans-serif; touch-action: none; }
+  #pad button:hover { background: rgba(40,46,60,.9); }
+  #pad button:active { background: rgba(70,80,100,.95); }
   #help { position: absolute; left: 10px; bottom: 8px; z-index: 10; opacity: .7;
     font-size: 12px; pointer-events: none; }
   #placehelp { position: absolute; left: 10px; top: 10px; z-index: 10; display: none;
@@ -263,7 +277,20 @@ _PAGE = """<!doctype html>
   <input type="range" min="0" max="100" value="100" title="Fade between the 3D view and the future">
   <span>future</span><button type="button">Back to 3D</button></div></div>
 <div id="bar"><button id="reset" title="Reset view (R)">Reset view</button></div>
-<div id="help">Drag: orbit · Right-drag / two fingers: pan · Wheel / pinch: zoom · R: reset</div>
+<div id="pad">
+  <button data-act="turnL" title="Turn left (Left arrow)">&#x27F2;</button>
+  <button data-act="fwd" title="Move forward (W)">&#x25B2;</button>
+  <button data-act="turnR" title="Turn right (Right arrow)">&#x27F3;</button>
+  <button data-act="left" title="Step left (A)">&#x25C0;</button>
+  <button data-act="back" title="Move back (S)">&#x25BC;</button>
+  <button data-act="right" title="Step right (D)">&#x25B6;</button>
+  <button data-act="down" title="Go down (Q)">&#x2193;</button>
+  <button data-act="lookU" title="Look up (Up arrow) / down (Down arrow)"
+    data-act2="lookD">&#x2195;</button>
+  <button data-act="up" title="Go up (E)">&#x2191;</button>
+</div>
+<div id="help">Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: walk · Q/E: down/up ·
+  Arrows: turn/look · Shift: fast · R: reset</div>
 <div id="placehelp"></div>
 <script type="module">
 const cfg = __CONFIG__;
@@ -344,6 +371,96 @@ function scenePoint(THREE, viewer, mouse, hide) {
   if (Math.abs(d.z) < 1e-6) return null;
   const t = (cfg.floor - o.z) / d.z;
   return t > 0 ? o.clone().addScaledVector(d, t) : null;
+}
+
+// Walking (see the module docstring): held keys or pad buttons move the camera and the
+// orbit centre together every frame, or turn the view about the camera.
+const KEYS = { KeyW: "fwd", KeyS: "back", KeyA: "left", KeyD: "right", KeyQ: "down",
+  KeyE: "up", ArrowUp: "lookU", ArrowDown: "lookD", ArrowLeft: "turnL", ArrowRight: "turnR" };
+function setupWalk(THREE, viewer) {
+  const held = new Set();
+  let fast = false, last = 0, running = false;
+  const future = document.getElementById("future");
+  const up = new THREE.Vector3(), dir = new THREE.Vector3(), side = new THREE.Vector3();
+  const move = new THREE.Vector3(), q = new THREE.Quaternion();
+  const blocked = () => future.style.display === "block";
+  const step = (now) => {
+    const c = viewer.camera, o = viewer.controls;
+    if (!held.size || !c || !o || blocked()) { running = false; return; }
+    const dt = Math.min((now - (last || now)) / 1000, 0.1);
+    last = now;
+    up.set(...cfg.up).normalize();
+    dir.copy(o.target).sub(c.position);
+    const dist = Math.max(dir.length(), 1e-3);
+    dir.normalize();
+    // Walk on the horizontal plane, so forward does not sink into the floor.
+    const flat = dir.clone().addScaledVector(up, -dir.dot(up));
+    if (flat.lengthSq() < 1e-8) flat.copy(c.up).negate().addScaledVector(up, -c.up.dot(up));
+    flat.normalize();
+    side.crossVectors(flat, up).normalize();
+    const speed = Math.max(dist, 0.3) * 0.6 * (fast ? 3 : 1) * dt;
+    const turn = 1.2 * (fast ? 2 : 1) * dt;  // radians per second
+    move.set(0, 0, 0);
+    if (held.has("fwd")) move.addScaledVector(flat, speed);
+    if (held.has("back")) move.addScaledVector(flat, -speed);
+    if (held.has("right")) move.addScaledVector(side, speed);
+    if (held.has("left")) move.addScaledVector(side, -speed);
+    if (held.has("up")) move.addScaledVector(up, speed);
+    if (held.has("down")) move.addScaledVector(up, -speed);
+    c.position.add(move);
+    o.target.add(move);
+    const yaw = (held.has("turnL") ? turn : 0) - (held.has("turnR") ? turn : 0);
+    const pitch = (held.has("lookU") ? turn : 0) - (held.has("lookD") ? turn : 0);
+    if (yaw || pitch) {
+      const view = o.target.clone().sub(c.position);
+      if (yaw) view.applyQuaternion(q.setFromAxisAngle(up, yaw));
+      if (pitch) {
+        const axis = new THREE.Vector3().crossVectors(view, up).normalize();
+        const tilted = view.clone().applyQuaternion(q.setFromAxisAngle(axis, pitch));
+        // Stay inside the orbit controls' polar limits, or they would move the camera.
+        const polar = Math.acos(THREE.MathUtils.clamp(-tilted.clone().normalize().dot(up), -1, 1));
+        if (polar > 0.15 && polar < Math.PI * 0.74) view.copy(tilted);
+      }
+      o.target.copy(c.position).add(view);
+    }
+    c.lookAt(o.target);
+    o.update();
+    requestAnimationFrame(step);
+  };
+  const go = () => { if (!running) { running = true; last = 0; requestAnimationFrame(step); } };
+  const press = (act) => { held.add(act); go(); };
+  const release = (act) => held.delete(act);
+  // Capture phase on window, so the library's own key handlers never see these keys.
+  window.addEventListener("keydown", (e) => {
+    fast = e.shiftKey;
+    const act = KEYS[e.code];
+    if (!act || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    press(act);
+  }, true);
+  window.addEventListener("keyup", (e) => {
+    fast = e.shiftKey;
+    const act = KEYS[e.code];
+    if (act) { release(act); e.stopImmediatePropagation(); }
+  }, true);
+  window.addEventListener("blur", () => held.clear());
+  // Pad: hold a button to keep moving; the up/down look button splits at its middle.
+  for (const b of document.querySelectorAll("#pad button")) {
+    let act = null;
+    b.addEventListener("pointerdown", (e) => {
+      const r = b.getBoundingClientRect();
+      act = b.dataset.act2 && e.clientY > r.top + r.height / 2 ? b.dataset.act2 : b.dataset.act;
+      fast = e.shiftKey;
+      b.setPointerCapture(e.pointerId);
+      press(act);
+      e.preventDefault();
+    });
+    const stop = () => { if (act) release(act); act = null; };
+    b.addEventListener("pointerup", stop);
+    b.addEventListener("pointercancel", stop);
+    b.addEventListener("lostpointercapture", stop);
+  }
 }
 
 // Placement (task 4.2, click and drag from redesign-space-gui).
@@ -567,6 +684,7 @@ try {
     ownClick(mouse);
   };
   keepView(viewer);
+  setupWalk(THREE, viewer);
   viewer.start();
   window.splatViewerReady = true;
 } catch (err) {
