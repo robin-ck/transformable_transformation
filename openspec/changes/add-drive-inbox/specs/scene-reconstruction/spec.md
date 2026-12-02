@@ -28,3 +28,11 @@ The system SHALL let the user start a scene from a video or photo set placed in 
 #### Scenario: No Drive configured
 - **WHEN** the Space has no `DRIVE_INBOX_FOLDER_ID` secret
 - **THEN** the inbox section is hidden and the upload field works as before
+
+#### Scenario: One flow for both inputs
+- **WHEN** the user opens the New scene tab
+- **THEN** the input (Upload or Google Drive) comes first, then the shared speed and quality settings, then one Create scene button that uses the selected input
+
+#### Scenario: Redo a used item
+- **WHEN** the Drive table lists an item already made into a scene, with the status of its last job
+- **THEN** the user can pick it again and Create scene starts a new scene from it with the chosen settings; the item keeps both jobs

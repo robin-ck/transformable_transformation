@@ -3,7 +3,8 @@
 The phone's Drive app uploads in the background, so large videos arrive reliably. A video
 directly in the inbox is one item; a subfolder is one item (its photos, or a single video).
 The Space lists the items, downloads the one the user picks, and moves it to the inbox's
-`used` subfolder once its job has started.
+`used` subfolder once its job has started. Used items stay listed (marked as used, with the
+jobs made from them), so an item can be made into a scene again.
 
 Two ways to reach the folder (tests use a fake `DriveApi`):
 - `GoogleDrive`: the Drive REST API v3 with a service account. Secrets:
@@ -21,7 +22,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -37,8 +38,10 @@ API = "https://www.googleapis.com/drive/v3"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 CHUNK = 8 * 1024 * 1024
 CONFIG_PATH = "drive_inbox/config.json"  # {"folder": "<id or link>"}
-USED_PATH = "drive_inbox/used.json"  # {"ids": [...], "jobs": {id: job_id}}, PublicDrive only
-JOB_PATH = "jobs/{}/job.json"  # where jobs.JobManager keeps a scene job
+# {"ids": [...], "jobs": {id: [job_id, ...]}}: used items (PublicDrive) and the scene jobs
+# made from each item, oldest first (any mode with a store). Older files hold one job id
+# per item as a string.
+USED_PATH = "drive_inbox/used.json"
 
 
 class DriveApi(Protocol):
@@ -64,6 +67,8 @@ class InboxItem:
     arriving: bool = False
     reason: str = ""  # why it cannot be used, or what was skipped
     folder: bool = False
+    used: bool = False  # already made into a scene (moved to `used` or recorded)
+    jobs: list[str] = field(default_factory=list)  # scene jobs made from it, oldest first
 
     @property
     def usable(self) -> bool:
@@ -114,26 +119,22 @@ class Inbox:
         folder_id: str,
         clock: Callable[[], float] = time.time,
         store=None,
+        moves: bool | None = None,
     ) -> None:
-        """With `store` (a jobs.Store), used items are recorded there instead of moved."""
+        """With `store` (a jobs.Store), the jobs made from each item are recorded there.
+        `moves`: move used items into the `used` subfolder (default: only without a store);
+        otherwise they are recorded in the store and stay where they are."""
         self.api, self.folder_id, self.clock, self.store = api, folder_id, clock, store
+        self.moves = store is None if moves is None else moves
         # Without creation times (PublicDrive): when each subfolder's file count last changed.
         self._seen: dict[str, tuple[int, float]] = {}
 
     def _used(self) -> dict:
         return (self.store.read_json(USED_PATH) or {}) if self.store is not None else {}
 
-    def _used_ids(self) -> set[str]:
-        """Used items, without those whose scene job failed (they can be picked again)."""
-        used = self._used()
-        jobs = used.get("jobs", {})
-        return {i for i in used.get("ids", []) if not self._failed(jobs.get(i))}
-
-    def _failed(self, job_id: str | None) -> bool:
-        if not job_id:
-            return False
-        job = self.store.read_json(JOB_PATH.format(job_id)) or {}
-        return job.get("status") == "failed"
+    @staticmethod
+    def _jobs_of(used: dict) -> dict[str, list[str]]:
+        return {k: [v] if isinstance(v, str) else list(v) for k, v in used.get("jobs", {}).items()}
 
     def _arriving(self, folder_id: str, files: list[dict], newest: float) -> bool:
         now = self.clock()
@@ -169,26 +170,38 @@ class Inbox:
             item.reason = _skipped(other) or "Empty folder."
         return item
 
+    def _item(self, f: dict) -> InboxItem:
+        if f.get("mimeType") == FOLDER:
+            return self._folder_item(f)
+        if _ext(f["name"]) in VIDEO_EXT:
+            return InboxItem(f["id"], f["name"], "video", int(f.get("size", 0)), 1, _created(f))
+        reason = _skipped([f])
+        if _ext(f["name"]) in PHOTO_EXT:
+            reason = "Put photos into a subfolder (one subfolder per scene)."
+        return InboxItem(f["id"], f["name"], "unusable", last_added=_created(f), reason=reason)
+
     def items(self) -> list[InboxItem]:
-        """Every item in the inbox (newest first), including unusable and arriving ones."""
-        out, used = [], self._used_ids()
+        """Every item, including unusable, arriving and used ones: new items first, then
+        used ones, each newest first."""
+        record = self._used()
+        recorded, jobs = set(record.get("ids", [])), self._jobs_of(record)
+        out, used_folder = [], None
         for f in self.api.children(self.folder_id):
-            if f["id"] in used:
+            if f.get("mimeType") == FOLDER and f["name"] == USED:
+                used_folder = f["id"]
                 continue
-            if f.get("mimeType") == FOLDER:
-                if f["name"] != USED:
-                    out.append(self._folder_item(f))
-            elif _ext(f["name"]) in VIDEO_EXT:
-                out.append(
-                    InboxItem(f["id"], f["name"], "video", int(f.get("size", 0)), 1, _created(f))
-                )
-            else:
-                reason = _skipped([f])
-                if _ext(f["name"]) in PHOTO_EXT:
-                    reason = "Put photos into a subfolder (one subfolder per scene)."
-                out.append(InboxItem(f["id"], f["name"], "unusable", last_added=_created(f),
-                                     reason=reason))  # fmt: skip
-        return sorted(out, key=lambda i: i.last_added, reverse=True)
+            item = self._item(f)
+            item.used = not self.moves and f["id"] in recorded
+            out.append(item)
+        if self.moves and used_folder:
+            for f in self.api.children(used_folder):
+                item = self._item(f)
+                item.used = True
+                out.append(item)
+        for item in out:
+            item.jobs = jobs.get(item.id, [])
+        out.sort(key=lambda i: i.last_added, reverse=True)
+        return sorted(out, key=lambda i: i.used)  # stable: keeps newest first in each group
 
     def fetch(self, item_id: str, dest: Path) -> tuple[InboxItem, list[Path]]:
         """Download one item into `dest`; refuses at once what breaks the input limits."""
@@ -220,20 +233,28 @@ class Inbox:
         return item, paths
 
     def mark_used(self, item_id: str, job_id: str | None = None) -> None:
-        """Move an item into the inbox's `used` subfolder (created when missing), or with a
-        store, record it there with the `job_id` that used it: if that job fails, the item
-        shows up in the inbox again."""
+        """Mark an item as made into a scene by `job_id`: move it into the inbox's `used`
+        subfolder (created when missing; an item already there stays), or record it in the
+        store. With a store, the job is added to the item's jobs."""
         if self.store is not None:
             used = self._used()
-            ids = sorted(set(used.get("ids", [])) | {item_id})
-            jobs = used.get("jobs", {})
+            ids = set(used.get("ids", []))
+            if not self.moves:
+                ids.add(item_id)
+            jobs = self._jobs_of(used)
             if job_id:
-                jobs[item_id] = job_id
-            self.store.write_json(USED_PATH, {"ids": ids, "jobs": jobs} if jobs else {"ids": ids})
+                jobs.setdefault(item_id, []).append(job_id)
+            data = {"ids": sorted(ids)} if ids or not jobs else {}
+            if jobs:
+                data["jobs"] = jobs
+            self.store.write_json(USED_PATH, data)
+        if not self.moves:
             return
+        children = self.api.children(self.folder_id)
+        if not any(f["id"] == item_id for f in children):
+            return  # already in `used`
         used = next(
-            (f["id"] for f in self.api.children(self.folder_id)
-             if f.get("mimeType") == FOLDER and f["name"] == USED),
+            (f["id"] for f in children if f.get("mimeType") == FOLDER and f["name"] == USED),
             None,
         ) or self.api.create_folder(USED, self.folder_id)  # fmt: skip
         self.api.move(item_id, self.folder_id, used)
@@ -371,7 +392,7 @@ def inbox_from_env(env: dict, store=None) -> Inbox | None:
 
     With GOOGLE_SERVICE_ACCOUNT_JSON: the Drive API. Otherwise, with a folder from
     DRIVE_INBOX_FOLDER_ID or the dataset's `drive_inbox/config.json`: `PublicDrive`, which
-    records used items in `store`.
+    records used items in `store`. In both modes, `store` keeps the jobs made from each item.
     """
     folder = env.get("DRIVE_INBOX_FOLDER_ID")
     if not folder and store is not None:
@@ -380,7 +401,7 @@ def inbox_from_env(env: dict, store=None) -> Inbox | None:
         return None
     key = env.get("GOOGLE_SERVICE_ACCOUNT_JSON")
     if key:
-        return Inbox(GoogleDrive(json.loads(key)), folder_id(folder))
+        return Inbox(GoogleDrive(json.loads(key)), folder_id(folder), store=store, moves=True)
     return Inbox(PublicDrive(), folder_id(folder), store=store)
 
 
