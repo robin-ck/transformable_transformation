@@ -334,6 +334,7 @@ def run_refine(
             Ks=t(k)[None],
             width=w,
             height=h,
+            packed=False,  # the densification strategy below reads unpacked [C, N] info
         )
         return out[0], info
 
