@@ -496,6 +496,20 @@ class JobManager:
     def save(self, job: Job) -> Job:
         return self._save(job)
 
+    def stop(self, job_id: str) -> Job | None:
+        """Cancel an unfinished job on Modal and mark it as failed ("stopped").
+
+        Finished jobs are returned unchanged. If the cancel fails (e.g. Modal cannot be
+        reached) the error is raised and the job is left as it is, since it may still run.
+        """
+        job = self.get(job_id)
+        if job is None or job.status in FINAL:
+            return job
+        if job.call_id:
+            self.client.cancel(job.call_id)
+        self._apply_result(job, {"status": "failed", "error": errors.stopped().to_dict()})
+        return self._save(job)
+
     def list(self, refresh: bool = True) -> list[Job]:
         """All jobs, newest first; unfinished jobs are refreshed."""
         jobs = [j for j in (self.get(i) for i in self.store.list_dirs(self.prefix)) if j]

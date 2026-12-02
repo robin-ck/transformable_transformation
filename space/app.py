@@ -183,8 +183,11 @@ def jobs_table(jobs: list[Job] | None = None) -> list[list[str]]:
         else:
             details = ""
         what = f"{j.name} · {j.summary}" if j.name else j.summary
+        status = STATUS_LABEL.get(j.status, j.status)
+        if j.error and j.error.get("code") == "stopped":
+            status = "⏹️ stopped"
         rows.append(
-            [j.job_id, what, settings_label(j), STATUS_LABEL.get(j.status, j.status),
+            [j.job_id, what, settings_label(j), status,
              format_elapsed(j.elapsed(now)), details]
         )  # fmt: skip
     return rows
@@ -274,6 +277,40 @@ def refresh_all(current: str | None):
     choices = scene_choices(jobs)
     value = current if current in {v for _, v in choices} else None
     return jobs_table(jobs), gr.update(choices=choices, value=value)
+
+
+def on_job_row(table, evt: gr.SelectData):
+    """A click on a Jobs row offers "Stop" for a queued or running job.
+
+    Outputs: picked job id, stop button.
+    """
+    rows = table.values.tolist() if hasattr(table, "values") else (table or [])
+    row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+    job_id = rows[row][0] if 0 <= row < len(rows) else None
+    job = JOBS.get(job_id) if job_id else None
+    if job is None or job.status in FINAL:
+        return None, gr.update(visible=False)
+    return job_id, gr.update(value=f"Stop job {job_id}", visible=True)
+
+
+def on_stop_job(job_id: str | None, current: str | None):
+    """Cancel the picked job on Modal. Outputs: status, jobs table, picker, picked id,
+    stop button, then the Drive outputs (a stopped Drive job's item returns to the inbox).
+    """
+    try:
+        job = JOBS.stop(job_id) if job_id else None
+    except Exception as e:
+        raise gr.Error(
+            f"Could not stop job {job_id}; it may still be running. Try again. ({e!r})"[:300]
+        ) from e
+    if job is None:
+        msg = "**No job picked.** Click a queued or running job in the list first."
+    elif job.error and job.error.get("code") == "stopped":
+        msg = f"**Job {job_id} stopped.** The GPU no longer works on it."
+    else:
+        msg = f"**Job {job_id} had already finished**, so there was nothing to stop."
+    table, picker = refresh_all(current)
+    return msg, table, picker, None, gr.update(visible=False), *drive_list()
 
 
 def _scene(job_id: str | None) -> tuple[Job | None, list[Version]]:
@@ -2630,8 +2667,14 @@ def build() -> gr.Blocks:
                 create = gr.Button("Create scene", variant="primary", interactive=False)
                 create_status = gr.Markdown()
                 gr.Markdown("## Jobs")
-                table = gr.Dataframe(headers=COLUMNS, interactive=False, wrap=True)
-                refresh = gr.Button("Refresh")
+                table = gr.Dataframe(
+                    headers=COLUMNS, interactive=False, wrap=True,
+                    label="Click a queued or running job to stop it",
+                )  # fmt: skip
+                with gr.Row():
+                    refresh = gr.Button("Refresh")
+                    stop_job = gr.Button("Stop job", variant="stop", visible=False)
+                stop_id = gr.State(None)
 
             # --- Scene: viewer left, tools right ------------------------------------
             with gr.Tab("Scene", id="scene"):
@@ -3035,6 +3078,11 @@ def build() -> gr.Blocks:
             [create_status, table, *drive_out],
         )  # fmt: skip
         clicked(refresh, "⏳ Refreshing…", refresh_all, picker, [table, picker])
+        table.select(on_job_row, table, [stop_id, stop_job], queue=False)
+        clicked(
+            stop_job, "⏳ Stopping…", on_stop_job, [stop_id, picker],
+            [create_status, table, picker, stop_id, stop_job, *drive_out],
+        )  # fmt: skip
         # Drive inbox (add-drive-inbox)
         if INBOX is not None:
             demo.load(drive_list, None, drive_out, show_progress="hidden")
