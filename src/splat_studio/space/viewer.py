@@ -17,6 +17,10 @@ along with the camera, so you can walk through the scene instead of stopping at 
 centre, and orbiting still works afterwards. These keys replace the library's own
 (screen panning on WASD, camera roll on the arrows).
 
+Look mode: the "Look" button (or the L key) switches left-drag from orbiting around
+the centre to turning the camera where it stands: sideways drags turn it about the
+vertical axis, up and down drags tilt it. Right-drag and the wheel work as before.
+
 Placement mode (task 4.2): a second `.splat` (a generated object) is loaded next to
 the scene with its own position, rotation (turn about the up axis, tilt about the
 object's x and y axes) and size. The page listens for
@@ -234,6 +238,7 @@ _PAGE = """<!doctype html>
   #bar button { background: rgba(20,24,32,.8); color: #e6e9ef; border: 1px solid #4a5263;
     border-radius: 6px; padding: 6px 10px; cursor: pointer; font: inherit; }
   #bar button:hover { background: rgba(40,46,60,.9); }
+  #bar button[aria-pressed="true"] { background: #3d5a80; border-color: #8fb3e0; }
   #pad { position: absolute; right: 10px; bottom: 10px; z-index: 10; display: grid;
     grid-template-columns: repeat(3, 34px); gap: 4px; user-select: none; }
   #pad button { width: 34px; height: 34px; padding: 0; background: rgba(20,24,32,.75);
@@ -276,7 +281,9 @@ _PAGE = """<!doctype html>
   <span class="cap"></span><span>3D</span>
   <input type="range" min="0" max="100" value="100" title="Fade between the 3D view and the future">
   <span>future</span><button type="button">Back to 3D</button></div></div>
-<div id="bar"><button id="reset" title="Reset view (R)">Reset view</button></div>
+<div id="bar"><button id="look" title="Drag turns the camera in place instead of orbiting (L)"
+  aria-pressed="false">Look: off</button>
+<button id="reset" title="Reset view (R)">Reset view</button></div>
 <div id="pad">
   <button data-act="turnL" title="Turn left (Left arrow)">&#x27F2;</button>
   <button data-act="fwd" title="Move forward (W)">&#x25B2;</button>
@@ -289,7 +296,7 @@ _PAGE = """<!doctype html>
     data-act2="lookD">&#x2195;</button>
   <button data-act="up" title="Go up (E)">&#x2191;</button>
 </div>
-<div id="help">Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: walk · Q/E: down/up ·
+<div id="help">Drag: orbit (L: look around) · Right-drag: pan · Wheel: zoom · WASD: walk · Q/E: down/up ·
   Arrows: turn/look · Shift: fast · R: reset</div>
 <div id="placehelp"></div>
 <script type="module">
@@ -411,28 +418,68 @@ function setupWalk(THREE, viewer) {
     o.target.add(move);
     const yaw = (held.has("turnL") ? turn : 0) - (held.has("turnR") ? turn : 0);
     const pitch = (held.has("lookU") ? turn : 0) - (held.has("lookD") ? turn : 0);
-    if (yaw || pitch) {
-      const view = o.target.clone().sub(c.position);
-      if (yaw) view.applyQuaternion(q.setFromAxisAngle(up, yaw));
-      if (pitch) {
-        const axis = new THREE.Vector3().crossVectors(view, up).normalize();
-        const tilted = view.clone().applyQuaternion(q.setFromAxisAngle(axis, pitch));
-        // Stay inside the orbit controls' polar limits, or they would move the camera.
-        const polar = Math.acos(THREE.MathUtils.clamp(-tilted.clone().normalize().dot(up), -1, 1));
-        if (polar > 0.15 && polar < Math.PI * 0.74) view.copy(tilted);
-      }
-      o.target.copy(c.position).add(view);
-    }
-    c.lookAt(o.target);
-    o.update();
+    turnView(yaw, pitch);
     requestAnimationFrame(step);
   };
+  // Turn the view about the camera: `yaw` about the vertical axis, `pitch` up or down.
+  function turnView(yaw, pitch) {
+    const c = viewer.camera, o = viewer.controls;
+    if (!c || !o) return;
+    up.set(...cfg.up).normalize();
+    const view = o.target.clone().sub(c.position);
+    if (yaw) view.applyQuaternion(q.setFromAxisAngle(up, yaw));
+    if (pitch) {
+      const axis = new THREE.Vector3().crossVectors(view, up).normalize();
+      const tilted = view.clone().applyQuaternion(q.setFromAxisAngle(axis, pitch));
+      // Stay inside the orbit controls' polar limits, or they would move the camera.
+      const polar = Math.acos(THREE.MathUtils.clamp(-tilted.clone().normalize().dot(up), -1, 1));
+      if (polar > 0.15 && polar < Math.PI * 0.74) view.copy(tilted);
+    }
+    o.target.copy(c.position).add(view);
+    c.lookAt(o.target);
+    o.update();
+  }
+  // Look mode: left-drag turns the camera in place (capture phase, before orbiting).
+  const lookBtn = document.getElementById("look");
+  let looking = false, look = null;
+  const setLook = (on) => {
+    looking = on;
+    lookBtn.setAttribute("aria-pressed", String(on));
+    lookBtn.textContent = on ? "Look: on" : "Look: off";
+  };
+  lookBtn.addEventListener("click", () => setLook(!looking));
+  root.addEventListener("pointerdown", (e) => {
+    if (!looking || e.button !== 0 || e.defaultPrevented || blocked()) return;
+    look = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    if (viewer.controls) viewer.controls.enabled = false;
+    root.setPointerCapture(e.pointerId);
+    e.stopPropagation(); e.preventDefault();
+  }, true);
+  root.addEventListener("pointermove", (e) => {
+    if (!look || e.pointerId !== look.id) return;
+    const k = 2.5 / Math.max(root.clientWidth, 1);  // a full-width drag turns ~143 degrees
+    turnView((e.clientX - look.x) * k, (e.clientY - look.y) * k);
+    look.x = e.clientX; look.y = e.clientY;
+    e.stopPropagation();
+  }, true);
+  const endLook = (e) => {
+    if (!look || e.pointerId !== look.id) return;
+    look = null;
+    if (viewer.controls) viewer.controls.enabled = true;
+    e.stopPropagation();
+  };
+  root.addEventListener("pointerup", endLook, true);
+  root.addEventListener("pointercancel", endLook, true);
   const go = () => { if (!running) { running = true; last = 0; requestAnimationFrame(step); } };
   const press = (act) => { held.add(act); go(); };
   const release = (act) => held.delete(act);
   // Capture phase on window, so the library's own key handlers never see these keys.
   window.addEventListener("keydown", (e) => {
     fast = e.shiftKey;
+    if (e.code === "KeyL" && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !(e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) {
+      setLook(!looking); return;
+    }
     const act = KEYS[e.code];
     if (!act || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
