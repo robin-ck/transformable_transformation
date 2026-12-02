@@ -2,6 +2,7 @@
 
 Deploy:  modal deploy modal_app/app.py
 Spike:   modal run modal_app/app.py::gpu_probe
+Scene refinement (`refine`, research use only) is a plain function on its own image.
 Object, preview and edit jobs are classes (ObjectGenerator, PreviewRenderer,
 KontextRenderer, SceneEditor) that load their models once per container and
 stay warm for WARM_S after the last call.
@@ -244,6 +245,35 @@ sdxl_union_image = (
     .add_local_python_source("splat_studio")
 )
 
+# Scene refinement (add-foliage-refinement): Difix3D+ on top of the gsplat image. Difix's
+# pipeline code pins diffusers 0.25.1 (its custom UNet and VAE load as remote code), which
+# needs huggingface_hub < 0.26 (`cached_download`). torch stays at 2.4.1, so gsplat needs no
+# rebuild; `check_difix` (tasks.md 2.1) proves this on a GPU. Research use only (models.py).
+REFINE_GPU = "A10G"  # keep in sync with splat_studio/reconstruction/refine_settings.py
+REFINE_TIMEOUT_S = TRAIN_TIMEOUT_S  # keep in sync with splat_studio/space/jobs.py
+DIFIX_DIR = "/opt/difix3d"
+DIFIX_COMMIT = "c76edc595586e16732c91ddee82f3a6d83a8a9cc"  # = models.DIFIX_CODE_COMMIT
+
+difix_image = (
+    gsplat_image.pip_install(
+        "diffusers==0.25.1",
+        "transformers==4.38.0",
+        "peft==0.9.0",
+        "huggingface_hub==0.25.2",
+        "accelerate==0.27.2",
+        "einops",
+        "safetensors",
+        "pillow",
+    )
+    .run_commands(
+        f"git init -q {DIFIX_DIR}",
+        f"git -C {DIFIX_DIR} fetch -q --depth 1 https://github.com/nv-tlabs/Difix3D {DIFIX_COMMIT}",
+        f"git -C {DIFIX_DIR} checkout -q FETCH_HEAD",
+    )
+    .env({"HF_HOME": f"{MODELS_DIR}/hf"})
+    .add_local_python_source("splat_studio")
+)
+
 # Scene files cached on the models volume (splat_studio.scene_cache); versions never change.
 SCENE_CACHE_DIR = f"{MODELS_DIR}/scene-cache"
 
@@ -330,6 +360,7 @@ def reconstruct(job_id: str, settings: dict | None = None) -> dict:
     """
     from huggingface_hub import HfApi, snapshot_download
 
+    from splat_studio.hub_outputs import commit_files
     from splat_studio.reconstruction import pipeline
     from splat_studio.reconstruction.cost import RunLog
     from splat_studio.reconstruction.errors import ReconstructionError, training_failed
@@ -362,6 +393,17 @@ def reconstruct(job_id: str, settings: dict | None = None) -> dict:
                     repo_id=repo,
                     repo_type="dataset",
                 )
+            # Camera data for refinement (add-foliage-refinement); a failure here only
+            # means a later refinement estimates the cameras again.
+            t = time.time()
+            try:
+                commit_files(
+                    api, repo, pipeline.camera_files(result.data_dir, f"jobs/{job_id}/colmap"),
+                    f"Camera data for {job_id}",
+                )  # fmt: skip
+                log.stage("camera_data", time.time() - t)
+            except Exception as e:
+                print(f"camera data upload failed: {e!r}")
             log.finish("done")
             out = {
                 **log.to_dict(),
@@ -377,6 +419,219 @@ def reconstruct(job_id: str, settings: dict | None = None) -> dict:
 
     _upload_json(api, repo, f"jobs/{job_id}/run.json", out)
     print(json.dumps(out))
+    return out
+
+
+def _camera_data(api, repo: str, scene_id: str, tmp: Path, on_stage) -> tuple[Path, bool]:
+    """The scene's gsplat data dir (images/, sparse/0/) and whether it was estimated again.
+
+    New scenes stored it (`jobs/<id>/colmap/`). Older scenes rerun frames and COLMAP from
+    their inputs with the scene's own settings, then store the result for next time.
+    """
+    from huggingface_hub import snapshot_download
+
+    from splat_studio.hub_outputs import commit_files
+    from splat_studio.reconstruction import pipeline
+    from splat_studio.reconstruction import settings as scene_settings
+
+    t = time.time()
+    snapshot_download(
+        repo_id=repo, repo_type="dataset", local_dir=tmp / "dl",
+        allow_patterns=[f"jobs/{scene_id}/colmap/*"],
+    )  # fmt: skip
+    data_dir = tmp / "dl" / "jobs" / scene_id / "colmap"
+    on_stage("download_cameras", time.time() - t)
+    if (data_dir / "sparse" / "0").is_dir() and any((data_dir / "images").glob("*")):
+        return data_dir, False
+    t = time.time()
+    snapshot_download(
+        repo_id=repo, repo_type="dataset", local_dir=tmp / "dl",
+        allow_patterns=[f"jobs/{scene_id}/input/*", f"jobs/{scene_id}/job.json"],
+    )  # fmt: skip
+    job_file = tmp / "dl" / "jobs" / scene_id / "job.json"
+    params = json.loads(job_file.read_text()).get("params", {}) if job_file.is_file() else {}
+    used = {k: params[k] for k in scene_settings.LIMITS if k in params}
+    on_stage("download_inputs", time.time() - t)
+    data_dir, _, _ = pipeline.prepare_data(
+        tmp / "dl" / "jobs" / scene_id / "input", tmp / "poses", used, on_stage
+    )
+    try:
+        commit_files(
+            api, repo, pipeline.camera_files(data_dir, f"jobs/{scene_id}/colmap"),
+            f"Camera data for {scene_id} (estimated again)",
+        )  # fmt: skip
+    except Exception as e:  # the next refinement just estimates them again
+        print(f"camera data upload failed: {e!r}")
+    return data_dir, True
+
+
+@app.function(
+    image=difix_image,
+    gpu=REFINE_GPU,
+    cpu=CPU_CORES,
+    timeout=REFINE_TIMEOUT_S,
+    secrets=[hf_secret],
+    volumes={MODELS_DIR: models_volume},
+    retries=0,
+)
+def refine(
+    job_id: str, scene_id: str, number: int, settings: str | dict | None = None, seed: int = 0
+) -> dict:
+    """Refine version `number` of a scene with Difix3D+; saves the next version.
+
+    Research use only (models.DIFIX). Outputs go to refines/<job_id>/ (before/after renders,
+    an example novel view before and after Difix, the scene files); the new version's
+    version.json records the model and revision, the settings and the seed.
+      modal run modal_app/app.py::refine --job-id test --scene-id <id> --number 1
+    """
+    from huggingface_hub import HfApi
+
+    from splat_studio import models
+    from splat_studio.hub_outputs import commit_files
+    from splat_studio.reconstruction import errors, refine_settings
+    from splat_studio.reconstruction.cost import RunLog
+    from splat_studio.reconstruction.refine import Fixer, run_refine
+    from splat_studio.space.jobs import HubStore
+    from splat_studio.space.versions import add_version, list_versions, refine_blocker
+
+    repo = os.environ["SPLAT_STUDIO_DATASET"]
+    api = HfApi()
+    prefix = f"refines/{job_id}"
+    log = RunLog(job_id=job_id, gpu=REFINE_GPU, cpu_cores=CPU_CORES)
+    spec = models.DIFIX
+    _upload_json(api, repo, f"{prefix}/run.json", log.to_dict())
+
+    def on_stage(name: str, seconds: float) -> None:
+        log.stage(name, seconds)
+        try:
+            _upload_json(api, repo, f"{prefix}/run.json", log.to_dict())
+        except Exception as e:
+            print(f"progress upload failed: {e!r}")
+
+    try:
+        try:
+            used = refine_settings.check_settings(settings)
+            refine_settings.check_time(used)
+        except ValueError as e:
+            raise errors.bad_settings(str(e)) from e
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = HubStore(repo, os.environ.get("HF_TOKEN"), cache_dir=tmp_path / "cache")
+            versions = list_versions(store, scene_id)
+            blocker = refine_blocker(versions, number)
+            if blocker:
+                raise (
+                    errors.refine_not_allowed(number)
+                    if blocker == "generated"
+                    else (errors.refine_failed(blocker))
+                )
+            t = time.time()
+            _reload_volume()
+            ply, cached = _cached_scene_file(repo, f"scenes/{scene_id}/v{number}/scene.ply")
+            on_stage("download_scene", time.time() - t)
+            data_dir, estimated = _camera_data(api, repo, scene_id, tmp_path, on_stage)
+            t = time.time()
+            _warm_gsplat()
+            fixer = Fixer(Path(DIFIX_DIR), spec.repo_id, spec.revision)
+            models_volume.commit()  # keep the downloaded weights for the next job
+            on_stage("load_difix", time.time() - t)
+            res = run_refine(
+                ply, data_dir, Path(GSPLAT_DIR), tmp_path / "out", fixer,
+                settings=used, seed=seed, on_stage=on_stage, check_frames=estimated,
+            )  # fmt: skip
+            t = time.time()
+            outputs = {"before.png": res.before, "after.png": res.after,
+                       "novel_fixed.png": res.example, "scene.ply": res.ply,
+                       "scene.splat": res.splat}  # fmt: skip
+            novel_before = res.example.parent / "novel_before.png"
+            if novel_before.is_file():
+                outputs["novel_before.png"] = novel_before
+            commit_files(
+                api, repo, {f"{prefix}/{n}": p for n, p in outputs.items()}, f"Refine {job_id}"
+            )
+            preset = refine_settings.preset_of(used)
+            version = add_version(
+                store,
+                scene_id,
+                {"ply": res.ply, "splat": res.splat},
+                mode="refine",
+                prompt=f"Refine ({preset or 'custom'})",
+                model=spec.label,
+                parent=number,
+                extra={
+                    "refine_job": job_id,
+                    "seed": seed,
+                    "settings": used,
+                    "preset": preset,
+                    "licence": spec.licence,
+                    "research_only": True,
+                },  # fmt: skip
+            )
+            log.stage("upload", time.time() - t)
+        log.finish("done")
+        result = {
+            **log.to_dict(),
+            "scene_path": version.path,
+            "version": version.number,
+            "parent": number,
+            "model": spec.label,
+            "revision": spec.revision,
+            "settings": used,
+            "preset": preset,
+            "seed": seed,
+            "cameras_estimated": estimated,
+            "scene_cached": cached,
+            "num_gaussians": res.num_gaussians,
+            **res.stats,
+        }
+    except errors.ReconstructionError as e:
+        result = log.finish("failed", e.to_dict()).to_dict()
+    except Exception as e:
+        import traceback
+
+        err = errors.refine_failed(repr(e))
+        err.detail = traceback.format_exc()[-errors.DETAIL_CHARS :]
+        result = log.finish("failed", err.to_dict()).to_dict()
+
+    _upload_json(api, repo, f"{prefix}/run.json", result)
+    print(json.dumps(result))
+    return result
+
+
+@app.function(image=difix_image, gpu=REFINE_GPU, timeout=900, secrets=[hf_secret],
+              volumes={MODELS_DIR: models_volume})  # fmt: skip
+def check_difix() -> dict:
+    """tasks.md 2.1: Difix imports next to gsplat (torch 2.4.1), loads, and fixes one view.
+
+    modal run modal_app/app.py::check_difix
+    """
+    import diffusers
+    import torch
+    import transformers
+
+    from splat_studio import models
+    from splat_studio.reconstruction.refine import Fixer
+
+    out = {"torch": torch.__version__, "diffusers": diffusers.__version__,
+           "transformers": transformers.__version__}  # fmt: skip
+    t = time.time()
+    _warm_gsplat()
+    out["gsplat_s"] = round(time.time() - t, 1)
+    t = time.time()
+    fixer = Fixer(Path(DIFIX_DIR), models.DIFIX.repo_id, models.DIFIX.revision)
+    models_volume.commit()
+    out["load_s"] = round(time.time() - t, 1)
+    render = torch.rand(900, 1600, 3, device="cuda")
+    times = []
+    for i in range(3):
+        t = time.time()
+        fixed = fixer(render, render, seed=i)
+        torch.cuda.synchronize()
+        times.append(round(time.time() - t, 2))
+    out["fix_s"] = times
+    out["shape"] = list(fixed.shape)
+    out["gpu_mem_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 1)
+    print(json.dumps(out, indent=2))
     return out
 
 

@@ -14,6 +14,7 @@ TOOLS: dict[str, str] = {
     "history": "History",
     "objects": "Objects",
     "edit": "Edit scene",
+    "refine": "Refine",
     "preview": "Preview",
     "futures": "Futures",
 }

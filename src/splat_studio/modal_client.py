@@ -50,6 +50,13 @@ def submit_reconstruction(job_id: str, settings: dict | None = None) -> str:
     return spawn("reconstruct", job_id, settings=settings)
 
 
+def submit_refinement(
+    job_id: str, scene_id: str, number: int, settings: str | dict, seed: int = 0
+) -> str:
+    """Refine version `number` of a scene (add-foliage-refinement; research use only)."""
+    return spawn("refine", job_id, scene_id, number, settings=settings, seed=seed)
+
+
 def submit_object(
     job_id: str, prompt: str, seed: int = 0, reference_path: str | None = None
 ) -> str:

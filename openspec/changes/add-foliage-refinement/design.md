@@ -7,10 +7,12 @@ Starting from the scene's Gaussians and its training cameras:
 3. **Train:** add the fixed views to the training set with a lower loss weight than the real frames, and continue training for N steps.
 4. Repeat for the number of rounds, then export `.ply` and `.splat` as a new version.
 
-| Setting | Rounds | Novel views per round | Steps per round |
-|---|---|---|---|
-| Light | 2 | about 60 | 1,500 |
-| Strong | 4 | about 120 | 2,500 |
+| Setting | Rounds | Novel views per round | Steps per round | Offset in last round |
+|---|---|---|---|---|
+| Light | 2 | 60 | 1,500 | 10 % of the camera spread |
+| Strong | 4 | 120 | 2,500 | 20 % of the camera spread |
+
+Each novel view starts at a training camera, moves up to half-way to its nearest neighbour (`refine.novel_cameras`), then sideways and slightly up by up to the offset, and turns a little. Half of the training steps use real frames (weight 1), half fixed views (weight 0.3).
 
 These values are starting points and will be tuned on two workshop scenes (task 5.2).
 
@@ -23,6 +25,7 @@ These values are starting points and will be tuned on two workshop scenes (task 
 ## Model and image
 - `nvidia/difix_ref` from Hugging Face, pinned to a revision; code from `github.com/nv-tlabs/Difix3D`, pinned to a commit. Licence: NVIDIA licence, research and non-commercial only (added to `RESEARCH_ONLY_LICENCES` as `nvidia-license`).
 - New `difix_image` built from `gsplat_image`. If Difix needs a torch newer than 2.4.1, the image gets its own gsplat build against that torch (same approach as in `add-futures-editors`). Task 2.1 decides this.
+- Difix's code pins `diffusers==0.25.1` (its UNet and VAE load as remote code from the model repo), which needs `huggingface_hub<0.26`; the image pins 0.25.2. Difix's requirements leave torch unpinned, so the image keeps torch 2.4.1 and the existing gsplat build, pending `check_difix`.
 
 ## Which versions can be refined
 Only versions whose history holds no added objects or text edits (in practice v1, or an earlier refined version). Generated content does not appear in the real frames, so the real-frame loss would erase it.

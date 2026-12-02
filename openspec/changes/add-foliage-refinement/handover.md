@@ -6,8 +6,8 @@ Make trees, leaves and grass in landscape splat scenes look better, for an **aca
 ## Status (2026-12-02)
 - Proposal drafted with the `spec-driven-dev` workflow and pushed to branch `claude/vigilant-faraday-hrp6wg`:
   `proposal.md`, `design.md`, `tasks.md`, `specs/scene-reconstruction/spec.md` in this folder.
-- **Not approved yet.** Do not implement until the user says "approved" (spec-driven rule). Then work through `tasks.md` in order and tick tasks as you go.
-- No code changed yet.
+- Approved and implemented on 2026-12-02 (branch `claude/nice-feynman-8tem8h`); see `tasks.md`.
+- Open: 2.1 (`modal run modal_app/app.py::check_difix` on a GPU) and 5.2 (deploy, refine two workshop scenes, tune the settings).
 
 ## Chosen approach
 Difix3D+ (NVIDIA, CVPR 2025): render novel views around the training cameras, clean them with the `nvidia/difix_ref` single-step diffusion model (nearest real frame as reference), and continue training the splat on them in rounds. The result is saved as a new scene version. Alternatives considered: GSFixer (`GVCLab/GSFixer`, video diffusion; possible later addition) and GSFix3D (no code released). Render-only fixing and training changes (gsplat MCMC, absgrad, antialiasing) are out of scope.

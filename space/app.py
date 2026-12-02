@@ -49,6 +49,7 @@ from splat_studio.space import (  # noqa: E402
     tool_options,
     viewpoints,
 )
+from splat_studio.space import refine as space_refine  # noqa: E402
 from splat_studio.space.add_object import (  # noqa: E402
     EDIT_COLUMNS,
     OBJECT_COLUMNS,
@@ -65,6 +66,7 @@ from splat_studio.space.jobs import (  # noqa: E402
     FINAL,
     OBJECT_TIMEOUT_S,
     PREVIEW_TIMEOUT_S,
+    REFINE_TIMEOUT_S,
     HubStore,
     Job,
     JobManager,
@@ -111,6 +113,7 @@ JOBS = JobManager(STORE)
 OBJECTS = JobManager(STORE, prefix="objects", timeout_s=OBJECT_TIMEOUT_S)
 PREVIEWS = JobManager(STORE, prefix="previews", timeout_s=PREVIEW_TIMEOUT_S)
 EDITS = JobManager(STORE, prefix="edits", timeout_s=EDIT_TIMEOUT_S)
+REFINES = JobManager(STORE, prefix="refines", timeout_s=REFINE_TIMEOUT_S)
 try:
     INBOX = drive.inbox_from_env(dict(os.environ), STORE)  # add-drive-inbox; None if unset
 except Exception as e:  # a broken key must not stop the Space
@@ -141,6 +144,10 @@ def on_upload(files: list[str] | None):
 def settings_label(job: Job) -> str:
     """Jobs table: the scene settings a job ran with; empty for jobs from before them."""
     p = job.params
+    if job.kind == "refine":
+        s = p.get("settings") or {}
+        return (f"{p.get('preset', CUSTOM)}: {s.get('rounds', '?')} rounds · "
+                f"{s.get('views', '?')} views · research use only")  # fmt: skip
     if not all(k in p for k in SCENE_KEYS):
         return ""
     parts = [f"{p['steps']:,} steps"]
@@ -154,12 +161,23 @@ def settings_label(job: Job) -> str:
     return f"{name or CUSTOM}: " + " · ".join(parts)
 
 
+def _refine_jobs() -> list[Job]:
+    try:
+        return REFINES.list()
+    except Exception:  # the scene jobs still show
+        return []
+
+
 def jobs_table(jobs: list[Job] | None = None) -> list[list[str]]:
+    """Scene jobs and refinement jobs (add-foliage-refinement), newest first."""
     now = JOBS.clock()
     rows = []
-    for j in JOBS.list() if jobs is None else jobs:
+    listed = (JOBS.list() if jobs is None else jobs) + _refine_jobs()
+    for j in sorted(listed, key=lambda j: j.created_at, reverse=True):
         if j.status == "failed" and j.error:
             details = f"{j.error.get('message', '')} {j.error.get('tip', '')}".strip()
+        elif j.status == "done" and j.kind == "refine":
+            details = f"Refined version saved: {j.scene_path}"
         elif j.status == "done":
             details = f"Scene ready: {j.scene_path}"
         else:
@@ -460,6 +478,7 @@ def _delete_plan(scene_id: str | None) -> scenes.DeletePlan:
         previews=updated(PREVIEWS, previews),
         edits=of_scene(EDITS),
         viewpoints=job.job_id in STORE.list_dirs("viewpoints"),
+        refines=of_scene(REFINES),
     )
 
 
@@ -1244,6 +1263,89 @@ def on_edit_tick(edit_job, scene_id, obj_job, placing):
         gr.Info(f"Edit saved as v{number}. Open it from the History tab after placing.")
         return [msg + " Open it from the History tab after placing.", None, *keep]
     gr.Info(f"Edit saved as v{number}; it is now shown.")
+    return [msg, None, *scene_view(scene_id, number, obj_job, placing)]
+
+
+# --- refine scene (add-foliage-refinement) -------------------------------------------
+
+
+def refine_estimate(scene_id: str | None, preset: str, number: int | None) -> str:
+    """Markdown for the Refine tool: why the open version cannot be refined, or the estimate."""
+    job, versions = _scene(scene_id)
+    if not versions:
+        return "Pick a finished scene first."
+    why = space_refine.blocker_message(versions, number or 1)
+    if why:
+        return f"⚠️ {why}"
+    camera_data = space_refine.has_camera_data(STORE, scene_id)
+    return space_refine.estimate_markdown(preset, camera_data, job, _minutes)[0]
+
+
+def on_refine(scene_id, preset, seed, number, placing):
+    """Start a refinement of the open version; outputs status and the job id."""
+    job, versions = _scene(scene_id)
+    if not versions:
+        raise gr.Error("Pick a finished scene first.")
+    if placing:
+        raise gr.Error("Place or cancel the object first.")
+    number = number or 1
+    why = space_refine.blocker_message(versions, number)
+    if why:
+        raise gr.Error(why)
+    camera_data = space_refine.has_camera_data(STORE, scene_id)
+    try:
+        started = REFINES.create_refinement(
+            scene_id,
+            number,
+            preset,
+            seed=int(seed or 0),
+            camera_data=camera_data,
+            scene_params=space_refine.scene_params(job),
+            photos=space_refine.scene_photos(job),
+        )
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    if started.status == "failed":
+        err = started.error or {}
+        return f"**Could not start.** {err.get('message', '')} {err.get('tip', '')}", None
+    return (
+        f"⚙️ Refining v{number} ({preset}, job {started.job_id}). The result is saved as a "
+        "new version even if you close the page.",
+        started.job_id,
+    )
+
+
+def on_refine_tick(refine_job, scene_id, obj_job, placing):
+    """Poll the refinement; when done, open its version if its scene is shown.
+
+    Outputs: status, refine_job, then `SCENE_OUTPUTS`. (The Modal job saves the version.)
+    """
+    keep = [gr.skip()] * 10
+    if not refine_job:
+        return [gr.skip(), gr.skip(), *keep]
+    job = REFINES.get(refine_job)
+    job = REFINES.refresh(job) if job else None
+    if job is None:
+        return ["The refinement job was not found.", None, *keep]
+    if job.status == "failed":
+        err = job.error or {}
+        msg = f"❌ **Refinement failed.** {err.get('message', '')} {err.get('tip', '')}"
+        return [msg.strip(), None, *keep]
+    elapsed = format_elapsed(job.elapsed(REFINES.clock()))
+    if job.status != "done":
+        if job.status == "queued":
+            return [f"⏳ Waiting for a GPU: **{job.summary}** ({elapsed})", gr.skip(), *keep]
+        rounds = (job.params.get("settings") or {}).get("rounds")
+        doing = space_refine.stage_label(list((job.run or {}).get("stages", {})), rounds)
+        return [f"⚙️ **{job.summary}**: {doing} ({elapsed})", gr.skip(), *keep]
+    number = (job.run or {}).get("version")
+    msg = f"✅ **{job.summary}** saved as v{number}, marked as refined ({elapsed})."
+    if scene_id != job.params.get("scene_id"):
+        return [msg + " Pick its scene to see it.", None, *keep]
+    if placing:
+        gr.Info(f"Refined scene saved as v{number}. Open it from the History tab after placing.")
+        return [msg + " Open it from the History tab after placing.", None, *keep]
+    gr.Info(f"Refined scene saved as v{number}; it is now shown.")
     return [msg, None, *scene_view(scene_id, number, obj_job, placing)]
 
 
@@ -2447,6 +2549,7 @@ def build() -> gr.Blocks:
         moving = gr.State(None)  # id of the placed object being moved, if any
         obj_keys, edit_numbers = gr.State([]), gr.State([])
         preview_job, edit_job = gr.State(None), gr.State(None)
+        refine_job = gr.State(None)
         n_photos = gr.State(None)  # photos in the current upload; None for a video
 
         # Global scene tool choice for the page script; outside the tabs so it always exists.
@@ -2677,6 +2780,23 @@ def build() -> gr.Blocks:
                                     ed_seed = gr.Number(label="Seed", value=0, precision=0)
                                     ed_go = gr.Button("Edit scene", variant="primary")
                                 ed_status = gr.Markdown()
+                            with gr.Tab("Refine", elem_id="tool-refine") as rf_tab:
+                                gr.Markdown(space_refine.INTRO)
+                                rf_preset = gr.Radio(
+                                    space_refine.PRESETS,
+                                    value=space_refine.PRESETS[0],
+                                    label="Strength",
+                                    info=" ".join(
+                                        f"{k}: {v}" for k, v in space_refine.PRESET_HINT.items()
+                                    ),
+                                )
+                                rf_estimate = gr.Markdown("Pick a finished scene first.")
+                                with gr.Row():
+                                    rf_seed = gr.Number(label="Seed", value=0, precision=0)
+                                    rf_go = gr.Button(
+                                        "Refine scene (research use only)", variant="primary"
+                                    )
+                                rf_status = gr.Markdown()
                             with gr.Tab("Preview", elem_id="tool-preview") as pv_tab:
                                 gr.Markdown(
                                     "Restyle the current view as a 2D image. Aim the camera "
@@ -3037,6 +3157,25 @@ def build() -> gr.Blocks:
             [ed_status, edit_job, *scene_outputs],
         )
         ed_status.change(*log).then(*lib)
+
+        # Refine scene (add-foliage-refinement)
+        rf_args = (refine_estimate, [picker, rf_preset, version], rf_estimate)
+        rf_preset.change(*rf_args, show_progress="hidden")
+        version.change(*rf_args, show_progress="hidden")
+        rf_tab.select(*rf_args, show_progress="hidden")
+        clicked(
+            rf_go,
+            "⏳ Starting…",
+            on_refine,
+            [picker, rf_preset, rf_seed, version, placing],
+            [rf_status, refine_job],
+        )
+        gr.Timer(15).tick(
+            on_refine_tick,
+            [refine_job, picker, obj_job, placing],
+            [rf_status, refine_job, *scene_outputs],
+        )
+        rf_status.change(*log)
 
         # Preview
         clicked(
