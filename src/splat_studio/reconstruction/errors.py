@@ -92,6 +92,10 @@ def timeout(limit_s: int) -> ReconstructionError:
     )
 
 
+def stopped() -> ReconstructionError:
+    return ReconstructionError("stopped", "Stopped by you before it finished.")
+
+
 def object_failed(detail: str) -> ReconstructionError:
     return ReconstructionError(
         "object_failed",

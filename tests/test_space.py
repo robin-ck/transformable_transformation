@@ -94,6 +94,7 @@ class FakeClient:
     def __init__(self) -> None:
         self.submitted: list[tuple[str, int]] = []
         self.results: dict[str, object] = {}  # call_id -> result dict or exception
+        self.cancelled: list[str] = []
 
     def submit_reconstruction(self, job_id: str, settings: dict | None = None) -> str:
         self.submitted.append((job_id, settings))
@@ -102,6 +103,9 @@ class FakeClient:
     def submit_object(self, job_id: str, prompt: str, seed: int = 0, **kwargs) -> str:
         self.submitted.append((job_id, prompt, seed, *kwargs.values()))
         return f"fc-{job_id}"
+
+    def cancel(self, call_id: str) -> None:
+        self.cancelled.append(call_id)
 
     def poll(self, call_id: str):
         r = self.results.get(call_id)
@@ -206,6 +210,37 @@ def test_create_refuses_bad_settings_before_upload(setup, settings, match, monke
     with pytest.raises(ValueError, match=match):
         mgr.create(photos, settings)
     assert client.submitted == [] and not (store.root / "jobs").exists()
+
+
+def test_stop_cancels_and_marks_stopped(setup) -> None:
+    store, client, clock, manager, upload = setup
+    job = manager.create(upload)
+    clock.t += 30
+    stopped = manager.stop(job.job_id)
+    assert client.cancelled == [job.call_id]
+    assert stopped.status == "failed" and stopped.error["code"] == "stopped"
+    assert stopped.finished_at == clock.t
+    # A result arriving later does not overwrite the stop
+    client.results[job.call_id] = {"status": "done", "scene_path": "scenes/x/v1"}
+    assert manager.list()[0].error["code"] == "stopped"
+
+
+def test_stop_leaves_finished_job_and_survives_cancel_error(setup) -> None:
+    store, client, clock, manager, upload = setup
+    done = manager.create(upload)
+    client.results[done.call_id] = {"status": "done", "scene_path": "scenes/x/v1"}
+    manager.list()
+    assert manager.stop(done.job_id).status == "done"
+    assert client.cancelled == []
+    clock.t += 1
+    other = manager.create(upload)
+
+    def broken(call_id: str) -> None:
+        raise RuntimeError("gone")
+
+    client.cancel = broken
+    assert manager.stop(other.job_id).error["code"] == "stopped"
+    assert manager.stop("nope") is None
 
 
 def test_list_newest_first(setup) -> None:

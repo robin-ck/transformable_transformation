@@ -45,6 +45,11 @@ def poll(call_id: str) -> tuple[str, dict | None]:
         return "running", None
 
 
+def cancel(call_id: str) -> None:
+    """Stop a running Modal call (the GPU container stops working on it)."""
+    _modal().FunctionCall.from_id(call_id).cancel()
+
+
 def submit_reconstruction(job_id: str, settings: dict | None = None) -> str:
     """`settings` override the default preset (`reconstruction.settings.LIMITS`)."""
     return spawn("reconstruct", job_id, settings=settings)
