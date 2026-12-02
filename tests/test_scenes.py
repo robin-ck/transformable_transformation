@@ -101,7 +101,8 @@ def test_plan_lists_only_this_scenes_folders(store: LocalStore) -> None:
     assert sorted(plan.folders) == sorted(
         [f"jobs/{SCENE}", f"scenes/{SCENE}", "edits/e1", "previews/p1", "objects/o1"]
     )
-    assert plan.counts == {"versions": 2, "edits": 1, "previews": 1, "objects": 1}
+    assert plan.counts == {"versions": 2, "edits": 1, "previews": 1, "objects": 1,
+                           "refinements": 0}  # fmt: skip
     assert plan.summary() == "2 versions, 1 edit, 1 preview and 1 object"
     assert plan.running == []
 
@@ -216,3 +217,17 @@ def test_delete_includes_viewpoints_and_futures(store: LocalStore) -> None:
     assert (store.root / "previews/p2").exists()
     # Without a viewpoints folder nothing is added (the Hub refuses missing folders).
     assert not any(f.startswith("viewpoints/") for f in _plan(store, OTHER).folders)
+
+
+def test_plan_deletes_refinements_and_waits_for_them() -> None:
+    done = jobs.Job("r1", "refine", "Refine v1 (Light)", 0.0, status="done",
+                    params={"scene_id": SCENE})  # fmt: skip
+    running = jobs.Job("r2", "refine", "Refine v2 (Light)", 0.0, status="running",
+                       params={"scene_id": SCENE})  # fmt: skip
+    other = jobs.Job("r3", "refine", "Refine v1 (Light)", 0.0, params={"scene_id": "x"})
+    plan = scenes.delete_plan(SCENE, 2, [], [], [], refines=[done, running, other])
+    assert "refines/r1" in plan.folders and "refines/r2" in plan.folders
+    assert "refines/r3" not in plan.folders
+    assert plan.counts["refinements"] == 2 and "2 refinements" in plan.summary()
+    with pytest.raises(scenes.SceneError, match="refine"):
+        plan.check()

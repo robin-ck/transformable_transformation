@@ -23,6 +23,7 @@ class Result:
     num_gaussians: int
     num_frames: int
     settings: dict[str, int]
+    data_dir: Path | None = None  # images/ and sparse/0/ (see `camera_files`)
 
 
 def classify_inputs(input_dir: Path) -> tuple[str, list[Path]]:
@@ -56,17 +57,16 @@ def find_ply(result_dir: Path) -> Path:
     return plys[-1]
 
 
-def run(
+def prepare_data(
     input_dir: Path,
     work_dir: Path,
-    gsplat_dir: Path,
     settings: dict | None = None,
     on_stage: Callable[[str, float], None] | None = None,
-) -> Result:
-    """Frames -> poses -> training -> export. Raises ReconstructionError on failure.
+) -> tuple[Path, int, dict[str, int]]:
+    """Frames -> poses: a gsplat data dir (`images/`, `sparse/0/`). Raises ReconstructionError.
 
-    `settings` (`reconstruction.settings.LIMITS`) are checked before any work; missing
-    keys take the default preset.
+    Returns the data dir, the number of frames and the full settings. Scene refinement
+    (add-foliage-refinement) reruns this for scenes that did not store their camera data.
     """
 
     def timed(name: str, fn: Callable):
@@ -99,7 +99,48 @@ def run(
         raise errors.too_few_frames(n, MIN_FRAMES)
 
     timed("poses", lambda: colmap.run(data_dir, sequential=kind == "video"))
+    return data_dir, n, s
 
+
+CAMERA_DIRS = ("sparse/0", "images")  # what `camera_files` keeps of a data dir
+
+
+def camera_files(data_dir: Path, prefix: str) -> dict[str, Path]:
+    """Repo paths under `prefix` for the COLMAP model and training images of `data_dir`.
+
+    Stored with every new scene (`jobs/<id>/colmap/`), so refinement can train on the
+    same cameras without estimating them again. COLMAP's database is left out (large and
+    not needed for training).
+    """
+    out = {}
+    for sub in CAMERA_DIRS:
+        for f in sorted((data_dir / sub).glob("*")):
+            if f.is_file():
+                out[f"{prefix}/{sub}/{f.name}"] = f
+    return out
+
+
+def run(
+    input_dir: Path,
+    work_dir: Path,
+    gsplat_dir: Path,
+    settings: dict | None = None,
+    on_stage: Callable[[str, float], None] | None = None,
+) -> Result:
+    """Frames -> poses -> training -> export. Raises ReconstructionError on failure.
+
+    `settings` (`reconstruction.settings.LIMITS`) are checked before any work; missing
+    keys take the default preset.
+    """
+
+    def timed(name: str, fn: Callable):
+        t = time.time()
+        out = fn()
+        if on_stage:
+            on_stage(name, time.time() - t)
+        return out
+
+    data_dir, n, s = prepare_data(input_dir, work_dir, settings, on_stage)
     result_dir = work_dir / "result"
     res = timed(
         "train",
@@ -115,4 +156,6 @@ def run(
 
     splat = work_dir / "scene.splat"
     count = timed("export", lambda: export.ply_to_splat(ply, splat))
-    return Result(ply=ply, splat=splat, num_gaussians=count, num_frames=n, settings=s)
+    return Result(
+        ply=ply, splat=splat, num_gaussians=count, num_frames=n, settings=s, data_dir=data_dir
+    )

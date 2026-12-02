@@ -13,9 +13,10 @@ def test_all_models_have_allowed_licence():
 
 def test_research_only_models_are_never_default_or_outside_editors():
     in_editors = {m for e in models.EDITORS.values() for m in e.models}
+    behind_action = set(models.RESEARCH_ONLY_TOOLS)
     for spec in models.ALL:
         if spec.licence in models.RESEARCH_ONLY_LICENCES:
-            assert spec in in_editors, spec.repo_id
+            assert spec in in_editors | behind_action, spec.repo_id
     assert not models.editor_spec(None).research_only
     for editor in models.EDITORS.values():
         assert editor.research_only == ("research use only" in editor.name), editor.key

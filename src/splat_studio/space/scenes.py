@@ -101,6 +101,7 @@ def delete_plan(
     previews: list[Job],
     edits: list[Job],
     viewpoints: bool = False,
+    refines: list[Job] | None = None,
 ) -> DeletePlan:
     """Folders to delete for `scene_id` and the jobs among them that are not finished.
 
@@ -113,9 +114,11 @@ def delete_plan(
         "edits": [j for j in edits if j.params.get("scene_id") == scene_id],
         "previews": prompt_log.scene_previews(scene_id, previews),
         "objects": [j for j in objects if j.params.get("scene_id") == scene_id],
+        "refinements": [j for j in refines or [] if j.params.get("scene_id") == scene_id],
     }
     folders = [f"jobs/{scene_id}", f"scenes/{scene_id}"]
-    folders += [f"{kind}/{j.job_id}" for kind, jobs in mine.items() for j in jobs]
+    top = {"refinements": "refines"}  # job folder when it differs from the count's name
+    folders += [f"{top.get(kind, kind)}/{j.job_id}" for kind, jobs in mine.items() for j in jobs]
     if viewpoints:
         folders.append(f"viewpoints/{scene_id}")
     counts = {"versions": n_versions, **{k: len(v) for k, v in mine.items()}}

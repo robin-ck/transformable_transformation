@@ -35,7 +35,10 @@ MODE_LABEL = {
     "add_object": "add object",
     "edit_scene": "edit scene",
     "move_object": "move object",
+    "refine": "refined (research use only)",
 }
+# Modes whose content comes from the real footage only (add-foliage-refinement).
+REFINABLE_MODES = {"reconstruction", "refine"}
 HISTORY_COLUMNS = ["Version", "Date", "Mode", "Prompt", "Model", "From"]
 _VERSION_DIR = re.compile(r"^v([1-9]\d*)$")
 
@@ -45,7 +48,8 @@ class Version:
     scene_id: str
     number: int
     created_at: float | None = None
-    mode: str = "reconstruction"  # reconstruction | add_object | edit_scene | move_object
+    # reconstruction | add_object | edit_scene | move_object | refine
+    mode: str = "reconstruction"
     prompt: str | None = None
     model: str | None = None
     parent: int | None = None
@@ -145,6 +149,26 @@ def history_rows(versions: list[Version], v1_input: str | None = None) -> list[l
             ]
         )
     return rows
+
+
+def refine_blocker(versions: list[Version], number: int) -> str | None:
+    """Why version `number` cannot be refined, or None if it can.
+
+    "generated": the version or one it was made from holds added objects or text edits
+    (anything but a reconstruction or a refinement), which the real frames would erase.
+    Any other text: the version was not found.
+    """
+    by_number = {v.number: v for v in versions}
+    v = by_number.get(number)
+    if v is None:
+        return f"version v{number} was not found"
+    seen: set[int] = set()
+    while v is not None and v.number not in seen:
+        if v.mode not in REFINABLE_MODES or v.objects:
+            return "generated"
+        seen.add(v.number)
+        v = by_number.get(v.parent) if v.parent else None
+    return None
 
 
 def version_from_row(row: list | tuple | None) -> int | None:

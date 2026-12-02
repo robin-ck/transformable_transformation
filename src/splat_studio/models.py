@@ -21,7 +21,7 @@ ALLOWED_LICENCES = frozenset(
 )
 # Licences allowed only for research use, and only for an editor that is not the
 # default (the user picks it per scene). Recorded in openspec/project.md.
-RESEARCH_ONLY_LICENCES = frozenset({"flux-1-dev-non-commercial-license"})
+RESEARCH_ONLY_LICENCES = frozenset({"flux-1-dev-non-commercial-license", "nvidia-license"})
 
 
 @dataclass(frozen=True)
@@ -163,6 +163,25 @@ SDXL_LIGHTNING = ModelSpec(
     gpu="L4",
     role="4- and 8-step distilled LoRAs for the SDXL base",
 )
+
+# Scene refinement (add-foliage-refinement): Difix3D+ cleans renders of novel views, which
+# are then trained back into the splat. Licence read on 2026-12-02 from the model card and
+# the code repo's LICENSE.txt: NVIDIA License, "non-commercially" means "for research or
+# evaluation purposes only" (section 3.3). The model is fine-tuned from SD-Turbo, so the
+# Stability AI Community licence also applies (research use is free). Research use only,
+# never run by default: the user starts it with "Refine scene".
+DIFIX = ModelSpec(
+    repo_id="nvidia/difix_ref",
+    revision="d4830559772a5795c9d136302c5b197d6418d3fb",
+    licence="nvidia-license",
+    gpu="A10G",
+    role="single-step clean-up of rendered novel views, guided by the nearest real frame",
+)
+# github.com/nv-tlabs/Difix3D (pipeline_difix.py), pinned; same NVIDIA License.
+DIFIX_CODE_REPO = "https://github.com/nv-tlabs/Difix3D"
+DIFIX_CODE_COMMIT = "c76edc595586e16732c91ddee82f3a6d83a8a9cc"
+# Research-only models used outside the editor registry, each behind an explicit action.
+RESEARCH_ONLY_TOOLS = (DIFIX,)
 
 RESTYLE, INSTRUCT = "restyle", "instruct"  # EditorSpec.kind
 
@@ -317,4 +336,5 @@ ALL = (
     STEP1X_EDIT,
     UNION_CONTROLNET,
     SDXL_LIGHTNING,
+    DIFIX,
 )

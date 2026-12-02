@@ -169,3 +169,35 @@ def model_access(repo_id: str, detail: str = "") -> ReconstructionError:
         "in the Modal secret, then try again.",
         detail[-DETAIL_CHARS:],
     )
+
+
+# --- scene refinement (add-foliage-refinement) ----------------------------------------
+
+
+def refine_failed(detail: str) -> ReconstructionError:
+    return ReconstructionError(
+        "refine_failed",
+        "Refining the scene failed on the GPU. The original version is unchanged.",
+        f"Technical detail: {detail[-300:]}" if detail else "",
+    )
+
+
+def refine_not_allowed(number: int) -> ReconstructionError:
+    return ReconstructionError(
+        "refine_not_allowed",
+        f"v{number} contains added objects or text edits, which are not in the real "
+        "footage, so refining would pull them back towards it.",
+        "Tip: refine the reconstructed version (v1) or a refined version first, then add "
+        "objects or edits.",
+    )
+
+
+def refine_frame_mismatch(psnr: float) -> ReconstructionError:
+    return ReconstructionError(
+        "refine_frame_mismatch",
+        "The camera positions found again for this older scene do not match the stored "
+        f"scene (a training view matches its photo with only {psnr:.1f} dB), so it cannot "
+        "be refined.",
+        "Tip: create the scene again from the same footage; new scenes keep their camera "
+        "positions and can always be refined.",
+    )

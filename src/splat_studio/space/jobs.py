@@ -12,6 +12,8 @@ Preview jobs (task 4.3) live under `previews/<job_id>/` with `render.png`, `dept
 and `preview.png`; they never write to `scenes/`. Futures (add-viewpoint-futures) are
 preview jobs with extra `params` (see `futures.py`); their render and depth stay in the
 viewpoint's folder, so their own folder holds only `preview.png` and `run.json`.
+Refinement jobs (add-foliage-refinement) live under `refines/<job_id>/`, like edit jobs;
+the worker saves the refined scene as the next version.
 Edit jobs (task 4.4) live under `edits/<job_id>/` with before/after renders; the worker
 itself saves the edited scene as the next version under `scenes/`, and its run log
 names it (`version`).
@@ -34,7 +36,7 @@ from typing import Any, Protocol
 from splat_studio import modal_client, models
 from splat_studio.editing import instructions as editor_instructions
 from splat_studio.editing.scene_edit import check_budget
-from splat_studio.reconstruction import errors
+from splat_studio.reconstruction import errors, refine_settings
 from splat_studio.reconstruction import settings as scene_settings
 
 from .validation import ValidUpload
@@ -44,6 +46,7 @@ TRAIN_TIMEOUT_S = 5 * 60 * 60  # keep in sync with modal_app/app.py
 OBJECT_TIMEOUT_S = 15 * 60  # keep in sync with modal_app/app.py
 PREVIEW_TIMEOUT_S = 10 * 60  # keep in sync with modal_app/app.py
 EDIT_TIMEOUT_S = 30 * 60  # keep in sync with modal_app/app.py
+REFINE_TIMEOUT_S = TRAIN_TIMEOUT_S  # keep in sync with modal_app/app.py
 _FOLDER = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$")  # e.g. "scenes/<job_id>"
 
 
@@ -343,6 +346,38 @@ class JobManager:
             ),  # fmt: skip
         )
 
+    def create_refinement(
+        self,
+        scene_id: str,
+        number: int,
+        preset: str,
+        seed: int = 0,
+        camera_data: bool = True,
+        scene_params: dict | None = None,
+        photos: int | None = None,
+    ) -> Job:
+        """Record a refinement of version `number` and start it on Modal (research use only).
+
+        `preset` is Light or Strong; settings over the time limit raise ValueError before
+        anything starts. Without stored `camera_data`, the estimate includes estimating the
+        cameras again with the scene's own settings (`scene_params`).
+        """
+        used = refine_settings.check_settings(preset)
+        recon = {k: v for k, v in (scene_params or {}).items() if k in scene_settings.LIMITS}
+        refine_settings.check_time(
+            used, camera_data=camera_data, scene_settings_used=recon, photos=photos
+        )
+        now = self.clock()
+        job = Job(new_job_id(now), "refine", f"Refine v{number} ({preset})", now)
+        job.params = {"scene_id": scene_id, "version": number, "preset": preset,
+                      "settings": used, "seed": seed, "camera_data": camera_data,
+                      "model": models.DIFIX.label}  # fmt: skip
+        self._save(job)
+        return self._start(
+            job,
+            lambda: self.client.submit_refinement(job.job_id, scene_id, number, used, seed=seed),
+        )
+
     def create_preview(
         self,
         prompt: str,
@@ -439,6 +474,7 @@ class JobManager:
                 "object": errors.object_failed,
                 "preview": errors.preview_failed,
                 "edit": errors.edit_failed,
+                "refine": errors.refine_failed,
             }.get(job.kind, errors.training_failed)
             if run and run.get("status") in FINAL:
                 self._apply_result(job, run)
