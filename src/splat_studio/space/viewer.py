@@ -10,6 +10,24 @@ Navigation comes from Three.js OrbitControls: left drag orbits, right drag (or
 two-finger drag) pans, wheel (or pinch) zooms. "Reset view" (or the R key) returns
 to the start camera.
 
+Walking (keyboard and on-screen pad): W/S or the pad's arrows move forward and back
+along the view, A/D step sideways, Q/E go down and up, Left/Right turn the view in
+place, Up/Down tilt it; Shift moves three times faster. Moving shifts the orbit centre
+along with the camera, so you can walk through the scene instead of stopping at the
+centre, and orbiting still works afterwards. These keys replace the library's own
+(screen panning on WASD, camera roll on the arrows).
+
+Up direction: scenes are assumed z-up, but some come out upside down or on their
+side. The "Up" button (or the U key) cycles the up direction through +z, -z, +y, -y,
++x and -x; orbiting, walking and "Reset view" follow it. The page posts
+`{type: "up_changed", up: "-z"}` to the Space, which saves it with the scene (`Job.up`,
+see `scenes.set_up`), so the scene opens that way for everyone. Placing objects still
+assumes z-up.
+
+Look mode: the "Look" button (or the L key) switches left-drag from orbiting around
+the centre to turning the camera where it stands: sideways drags turn it about the
+vertical axis, up and down drags tilt it. Right-drag and the wheel work as before.
+
 Placement mode (task 4.2): a second `.splat` (a generated object) is loaded next to
 the scene with its own position, rotation (turn about the up axis, tilt about the
 object's x and y axes) and size. The page listens for
@@ -69,6 +87,31 @@ SPLAT_RECORD_BYTES = 32  # see reconstruction/export.py
 # gsplat's simple_trainer normalises the world so that +z points up (it averages the
 # training cameras' up vectors), so scenes from our pipeline are z-up.
 DEFAULT_UP = (0.0, 0.0, 1.0)
+UP_DIRECTIONS = {
+    "+z": (0.0, 0.0, 1.0),
+    "-z": (0.0, 0.0, -1.0),
+    "+y": (0.0, 1.0, 0.0),
+    "-y": (0.0, -1.0, 0.0),
+    "+x": (1.0, 0.0, 0.0),
+    "-x": (-1.0, 0.0, 0.0),
+}
+# Scene id -> saved up direction, so opening a scene does not read its job.json each time.
+_UP_CACHE: dict[str, str] = {}
+
+
+def remember_up(scene_id: str, up: str) -> None:
+    _UP_CACHE[scene_id] = up
+
+
+def scene_up(store, scene_id: str) -> tuple[float, float, float]:
+    """Up direction saved for a scene (`Job.up` in `jobs/<id>/job.json`), else +z."""
+    if scene_id not in _UP_CACHE:
+        try:
+            data = store.read_json(f"jobs/{scene_id}/job.json") or {}
+        except Exception:  # network trouble: show the scene z-up rather than fail
+            return DEFAULT_UP
+        _UP_CACHE[scene_id] = str(data.get("up") or "+z")
+    return UP_DIRECTIONS.get(_UP_CACHE[scene_id], DEFAULT_UP)
 
 
 @dataclass(frozen=True)
@@ -227,6 +270,14 @@ _PAGE = """<!doctype html>
   #bar button { background: rgba(20,24,32,.8); color: #e6e9ef; border: 1px solid #4a5263;
     border-radius: 6px; padding: 6px 10px; cursor: pointer; font: inherit; }
   #bar button:hover { background: rgba(40,46,60,.9); }
+  #bar button[aria-pressed="true"] { background: #3d5a80; border-color: #8fb3e0; }
+  #pad { position: absolute; right: 10px; bottom: 10px; z-index: 10; display: grid;
+    grid-template-columns: repeat(3, 34px); gap: 4px; user-select: none; }
+  #pad button { width: 34px; height: 34px; padding: 0; background: rgba(20,24,32,.75);
+    color: #e6e9ef; border: 1px solid #4a5263; border-radius: 6px; cursor: pointer;
+    font: 16px system-ui, sans-serif; touch-action: none; }
+  #pad button:hover { background: rgba(40,46,60,.9); }
+  #pad button:active { background: rgba(70,80,100,.95); }
   #help { position: absolute; left: 10px; bottom: 8px; z-index: 10; opacity: .7;
     font-size: 12px; pointer-events: none; }
   #placehelp { position: absolute; left: 10px; top: 10px; z-index: 10; display: none;
@@ -262,8 +313,24 @@ _PAGE = """<!doctype html>
   <span class="cap"></span><span>3D</span>
   <input type="range" min="0" max="100" value="100" title="Fade between the 3D view and the future">
   <span>future</span><button type="button">Back to 3D</button></div></div>
-<div id="bar"><button id="reset" title="Reset view (R)">Reset view</button></div>
-<div id="help">Drag: orbit · Right-drag / two fingers: pan · Wheel / pinch: zoom · R: reset</div>
+<div id="bar"><button id="look" title="Drag turns the camera in place instead of orbiting (L)"
+  aria-pressed="false">Look: off</button>
+<button id="flip" title="Scene upside down or sideways? Change which way is up (U)">Up: +Z</button>
+<button id="reset" title="Reset view (R)">Reset view</button></div>
+<div id="pad">
+  <button data-act="turnL" title="Turn left (Left arrow)">&#x27F2;</button>
+  <button data-act="fwd" title="Move forward (W)">&#x25B2;</button>
+  <button data-act="turnR" title="Turn right (Right arrow)">&#x27F3;</button>
+  <button data-act="left" title="Step left (A)">&#x25C0;</button>
+  <button data-act="back" title="Move back (S)">&#x25BC;</button>
+  <button data-act="right" title="Step right (D)">&#x25B6;</button>
+  <button data-act="down" title="Go down (Q)">&#x2193;</button>
+  <button data-act="lookU" title="Look up (Up arrow) / down (Down arrow)"
+    data-act2="lookD">&#x2195;</button>
+  <button data-act="up" title="Go up (E)">&#x2191;</button>
+</div>
+<div id="help">Drag: orbit (L: look around) · Right-drag: pan · Wheel: zoom ·
+  WASD: walk · Q/E: down/up · Arrows: turn/look · U: flip up · Shift: fast · R: reset</div>
 <div id="placehelp"></div>
 <script type="module">
 const cfg = __CONFIG__;
@@ -295,6 +362,13 @@ const clickHandlers = [];
 
 // Last view (see the module docstring): {position, lookAt} per scene in localStorage.
 const viewKey = cfg.viewKey ? "splat-studio-view:" + cfg.viewKey : null;
+// Up direction (see the module docstring); the Space saves it with the scene.
+const UPS = [[0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0]];
+const UP_NAMES = ["+z", "-z", "+y", "-y", "+x", "-x"];
+const upIndex = () => {
+  const i = UPS.findIndex((u) => u.every((c, k) => Math.abs(c - cfg.up[k]) < 1e-6));
+  return i < 0 ? 0 : i;
+};
 function savedView() {
   if (!viewKey || !cfg.restore) return null;
   try {
@@ -344,6 +418,136 @@ function scenePoint(THREE, viewer, mouse, hide) {
   if (Math.abs(d.z) < 1e-6) return null;
   const t = (cfg.floor - o.z) / d.z;
   return t > 0 ? o.clone().addScaledVector(d, t) : null;
+}
+
+// Walking (see the module docstring): held keys or pad buttons move the camera and the
+// orbit centre together every frame, or turn the view about the camera.
+const KEYS = { KeyW: "fwd", KeyS: "back", KeyA: "left", KeyD: "right", KeyQ: "down",
+  KeyE: "up", ArrowUp: "lookU", ArrowDown: "lookD", ArrowLeft: "turnL", ArrowRight: "turnR" };
+function setupWalk(THREE, viewer) {
+  const held = new Set();
+  let fast = false, last = 0, running = false;
+  const future = document.getElementById("future");
+  const up = new THREE.Vector3(), dir = new THREE.Vector3(), side = new THREE.Vector3();
+  const move = new THREE.Vector3(), q = new THREE.Quaternion();
+  const blocked = () => future.style.display === "block";
+  const step = (now) => {
+    const c = viewer.camera, o = viewer.controls;
+    if (!held.size || !c || !o || blocked()) { running = false; return; }
+    const dt = Math.min((now - (last || now)) / 1000, 0.1);
+    last = now;
+    up.set(...cfg.up).normalize();
+    dir.copy(o.target).sub(c.position);
+    const dist = Math.max(dir.length(), 1e-3);
+    dir.normalize();
+    // Walk on the horizontal plane, so forward does not sink into the floor.
+    const flat = dir.clone().addScaledVector(up, -dir.dot(up));
+    if (flat.lengthSq() < 1e-8) flat.copy(c.up).negate().addScaledVector(up, -c.up.dot(up));
+    flat.normalize();
+    side.crossVectors(flat, up).normalize();
+    const speed = Math.max(dist, 0.3) * 0.6 * (fast ? 3 : 1) * dt;
+    const turn = 1.2 * (fast ? 2 : 1) * dt;  // radians per second
+    move.set(0, 0, 0);
+    if (held.has("fwd")) move.addScaledVector(flat, speed);
+    if (held.has("back")) move.addScaledVector(flat, -speed);
+    if (held.has("right")) move.addScaledVector(side, speed);
+    if (held.has("left")) move.addScaledVector(side, -speed);
+    if (held.has("up")) move.addScaledVector(up, speed);
+    if (held.has("down")) move.addScaledVector(up, -speed);
+    c.position.add(move);
+    o.target.add(move);
+    const yaw = (held.has("turnL") ? turn : 0) - (held.has("turnR") ? turn : 0);
+    const pitch = (held.has("lookU") ? turn : 0) - (held.has("lookD") ? turn : 0);
+    turnView(yaw, pitch);
+    requestAnimationFrame(step);
+  };
+  // Turn the view about the camera: `yaw` about the vertical axis, `pitch` up or down.
+  function turnView(yaw, pitch) {
+    const c = viewer.camera, o = viewer.controls;
+    if (!c || !o) return;
+    up.set(...cfg.up).normalize();
+    const view = o.target.clone().sub(c.position);
+    if (yaw) view.applyQuaternion(q.setFromAxisAngle(up, yaw));
+    if (pitch) {
+      const axis = new THREE.Vector3().crossVectors(view, up).normalize();
+      const tilted = view.clone().applyQuaternion(q.setFromAxisAngle(axis, pitch));
+      // Stay inside the orbit controls' polar limits, or they would move the camera.
+      const polar = Math.acos(THREE.MathUtils.clamp(-tilted.clone().normalize().dot(up), -1, 1));
+      if (polar > 0.15 && polar < Math.PI * 0.74) view.copy(tilted);
+    }
+    o.target.copy(c.position).add(view);
+    c.lookAt(o.target);
+    o.update();
+  }
+  // Look mode: left-drag turns the camera in place (capture phase, before orbiting).
+  const lookBtn = document.getElementById("look");
+  let looking = false, look = null;
+  const setLook = (on) => {
+    looking = on;
+    lookBtn.setAttribute("aria-pressed", String(on));
+    lookBtn.textContent = on ? "Look: on" : "Look: off";
+  };
+  lookBtn.addEventListener("click", () => setLook(!looking));
+  root.addEventListener("pointerdown", (e) => {
+    if (!looking || e.button !== 0 || e.defaultPrevented || blocked()) return;
+    look = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    if (viewer.controls) viewer.controls.enabled = false;
+    root.setPointerCapture(e.pointerId);
+    e.stopPropagation(); e.preventDefault();
+  }, true);
+  root.addEventListener("pointermove", (e) => {
+    if (!look || e.pointerId !== look.id) return;
+    const k = 2.5 / Math.max(root.clientWidth, 1);  // a full-width drag turns ~143 degrees
+    turnView((e.clientX - look.x) * k, (e.clientY - look.y) * k);
+    look.x = e.clientX; look.y = e.clientY;
+    e.stopPropagation();
+  }, true);
+  const endLook = (e) => {
+    if (!look || e.pointerId !== look.id) return;
+    look = null;
+    if (viewer.controls) viewer.controls.enabled = true;
+    e.stopPropagation();
+  };
+  root.addEventListener("pointerup", endLook, true);
+  root.addEventListener("pointercancel", endLook, true);
+  const go = () => { if (!running) { running = true; last = 0; requestAnimationFrame(step); } };
+  const press = (act) => { held.add(act); go(); };
+  const release = (act) => held.delete(act);
+  // Capture phase on window, so the library's own key handlers never see these keys.
+  window.addEventListener("keydown", (e) => {
+    fast = e.shiftKey;
+    if (e.code === "KeyL" && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !(e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) {
+      setLook(!looking); return;
+    }
+    const act = KEYS[e.code];
+    if (!act || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    press(act);
+  }, true);
+  window.addEventListener("keyup", (e) => {
+    fast = e.shiftKey;
+    const act = KEYS[e.code];
+    if (act) { release(act); e.stopImmediatePropagation(); }
+  }, true);
+  window.addEventListener("blur", () => held.clear());
+  // Pad: hold a button to keep moving; the up/down look button splits at its middle.
+  for (const b of document.querySelectorAll("#pad button")) {
+    let act = null;
+    b.addEventListener("pointerdown", (e) => {
+      const r = b.getBoundingClientRect();
+      act = b.dataset.act2 && e.clientY > r.top + r.height / 2 ? b.dataset.act2 : b.dataset.act;
+      fast = e.shiftKey;
+      b.setPointerCapture(e.pointerId);
+      press(act);
+      e.preventDefault();
+    });
+    const stop = () => { if (act) release(act); act = null; };
+    b.addEventListener("pointerup", stop);
+    b.addEventListener("pointercancel", stop);
+    b.addEventListener("lostpointercapture", stop);
+  }
 }
 
 // Placement (task 4.2, click and drag from redesign-space-gui).
@@ -496,7 +700,34 @@ try {
     o.update();
   };
   document.getElementById("reset").addEventListener("click", reset);
-  window.addEventListener("keydown", (e) => { if (e.key === "r" || e.key === "R") reset(); });
+  const flipBtn = document.getElementById("flip");
+  flipBtn.textContent = "Up: " + UP_NAMES[upIndex()].toUpperCase();
+  const flip = () => {
+    const c = viewer.camera, o = viewer.controls;
+    if (!c || !o) return;
+    const i = (upIndex() + 1) % UPS.length;
+    cfg.up = UPS[i];
+    flipBtn.textContent = "Up: " + UP_NAMES[i].toUpperCase();
+    window.parent.postMessage({ type: "up_changed", up: UP_NAMES[i] }, "*");
+    const up = new THREE.Vector3(...cfg.up);
+    c.up.copy(up);
+    // Looking straight along the new up would stop the orbit controls: step sideways.
+    const off = c.position.clone().sub(o.target);
+    const dist = Math.max(off.length(), 1e-3);
+    if (Math.abs(off.clone().normalize().dot(up)) > 0.95) {
+      const side = Math.abs(up.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      c.position.copy(o.target).addScaledVector(side, dist * 0.9).addScaledVector(up, dist * 0.4);
+    }
+    c.lookAt(o.target);
+    o.update();
+  };
+  flipBtn.addEventListener("click", flip);
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === "r" || e.key === "R") reset();
+    if (e.code === "KeyU") { e.stopImmediatePropagation(); flip(); }
+  }, true);
   // Region (task 4.4): while on, dragging draws a box instead of moving the camera.
   const area = document.getElementById("area"), box = document.getElementById("box");
   let region = null, start = null;
@@ -567,6 +798,7 @@ try {
     ownClick(mouse);
   };
   keepView(viewer);
+  setupWalk(THREE, viewer);
   viewer.start();
   window.splatViewerReady = true;
 } catch (err) {
@@ -619,11 +851,12 @@ def scene_html(
             return placeholder(f"No object file found in {object_path}.", height)
         obj = {"url": file_url(obj_splat), **(placement or {})}
     positions = splat_positions(splat)
-    # A camera passed in (a reload) wins; otherwise start at the view saved in the browser.
-    restore_view = camera is None
-    camera = camera or camera_for(positions)
     parts = scene_path.split("/")
     view_key = parts[1] if len(parts) > 1 and parts[0] == "scenes" else scene_path
+    up = scene_up(store, parts[1]) if view_key != scene_path else DEFAULT_UP
+    # A camera passed in (a reload) wins; otherwise start at the view saved in the browser.
+    restore_view = camera is None
+    camera = Camera(camera.position, camera.look_at, up) if camera else camera_for(positions, up)
     try:  # the browser gets a lighter copy of big scenes (see `light`)
         shown = splat if full_detail else light_splat(splat, Path(store.file_dir) / "light")
     except Exception:  # memory, disk or a bad file: show the full scene instead

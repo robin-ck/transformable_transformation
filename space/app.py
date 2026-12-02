@@ -801,6 +801,13 @@ PLACE_JS = """async (...args) => {
 BRIDGE_HEAD = """<script>
 window.addEventListener("message", (e) => {
   const d = e.data;
+  if (d && d.type === "up_changed" && typeof d.up === "string") {
+    const box = document.querySelector("#up-bridge textarea, #up-bridge input");
+    if (!box) return;
+    box.value = d.up + ":" + Date.now();
+    box.dispatchEvent(new Event("input", {bubbles: true}));
+    return;
+  }
   if (!d || d.type !== "placement_changed") return;
   const box = document.querySelector("#placement-bridge textarea, #placement-bridge input");
   if (!box) return;
@@ -984,6 +991,19 @@ def on_bridge(text: str | None):
     if values is None:
         return [gr.skip()] * 7
     return [gr.update(value=v) for v in values]
+
+
+def on_up(scene_id: str | None, text: str | None) -> None:
+    """Save the up direction chosen in the viewer ("<up>:<time>") with the scene."""
+    up = (text or "").split(":")[0]
+    if not up or not scene_id:
+        return
+    try:
+        scenes.set_up(JOBS, scene_id, up)
+    except scenes.SceneError as e:
+        gr.Warning(str(e))
+        return
+    gr.Info(f"Saved: this scene now opens with {up.upper()} as up, for everyone.")
 
 
 def parse_placement(text: str | None) -> tuple[float, ...] | None:
@@ -2575,7 +2595,7 @@ button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.9); 
 button:disabled { cursor: progress !important; }
 #placement-bridge, #camera-bridge, #futures-camera-bridge,
 #futures-overlay-bridge, #futures-delete-bridge,
-#tool-options-bridge { display: none !important; }
+#tool-options-bridge, #up-bridge { display: none !important; }
 #instruction-settings { display: none !important; }
 .api-docs #instruction-settings { display: flex !important; padding: var(--size-4, 16px); }
 #futures-gallery .gallery-item { position: relative; }
@@ -3070,6 +3090,7 @@ def build() -> gr.Blocks:
                 # Hidden helpers for the iframe messages (kept in the DOM, hidden by CSS).
                 bridge = gr.Textbox(elem_id="placement-bridge", show_label=False, container=False)
                 camera_json = gr.Textbox(elem_id="camera-bridge", show_label=False, container=False)
+                up_bridge = gr.Textbox(elem_id="up-bridge", show_label=False, container=False)
 
         sliders = [px, py, pz, pturn, psize, ptilt_x, ptilt_y]  # order of Placement's fields
         end = [place_group, placing, obj_job, moving]
@@ -3190,6 +3211,7 @@ def build() -> gr.Blocks:
         for slider in sliders:
             slider.input(None, sliders, None, js=PLACEMENT_JS)
         bridge.change(on_bridge, bridge, sliders)
+        up_bridge.change(on_up, [picker, up_bridge], None, show_progress="hidden")
         show_obj.input(None, show_obj, None, js=SHOW_OBJECT_JS)
         # A finished object enters placement: list it among the generated objects.
         placing.change(*lib)
