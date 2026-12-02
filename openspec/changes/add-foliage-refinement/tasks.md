@@ -27,3 +27,11 @@
 - [x] 5.1 ruff + pytest pass
 - [ ] 5.2 Deploy Modal; refine two workshop landscape scenes (one new, one older) with Light and Strong; record times, cost and before/after screenshots here; tune the settings table in `design.md`
 - [x] 5.3 README usage line
+
+## 6. Revision after the first test run (proposal, Revision)
+- [x] 6.1 (code done; first GPU run in 5.2) Densification with gsplat's `DefaultStrategy`, capped; export a changed Gaussian count
+- [x] 6.2 New Light/Strong values, fixed-view weight and share; estimates from the measured times
+- [x] 6.3 Worker renders compare views (filmed and off-path, before and after)
+- [x] 6.4 Refine tool shows the compare views of an open refined version
+- [x] 6.5 "Full detail" switch for the viewer
+- [x] 6.6 Tests, ruff, README

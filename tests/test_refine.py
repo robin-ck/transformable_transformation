@@ -250,3 +250,49 @@ def test_stage_label() -> None:
     assert space_refine.stage_label(["fix_round_1"]) == "training (round 1)"
     assert space_refine.stage_label(["train_round_1"], rounds=2).endswith("(round 2)")
     assert space_refine.stage_label(["train_round_2"], rounds=2) == "saving"
+
+
+def test_rows_for_densified_scene() -> None:
+    v = np.zeros(3, dtype=[(f, "<f4") for f in
+                           ["x", "y", "z", "nx", "scale_0", "scale_1", "scale_2",
+                            "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
+                            "rot_0", "rot_1", "rot_2", "rot_3"]])  # fmt: skip
+    v["nx"] = 7.0
+
+    def arrays(n):
+        return {"means": np.ones((n, 3), np.float32), "scales": np.zeros((n, 3), np.float32),
+                "quats": np.tile([1, 0, 0, 0], (n, 1)).astype(np.float32),
+                "opacities": np.zeros(n, np.float32), "sh0": np.zeros((n, 1, 3), np.float32),
+                "shN": np.zeros((n, 0, 3), np.float32)}  # fmt: skip
+
+    same = refine.rows_for(v, arrays(3))
+    assert len(same) == 3 and (same["nx"] == 7).all() and (same["x"] == 1).all()
+    grown = refine.rows_for(v, arrays(5))
+    assert len(grown) == 5 and grown.dtype == v.dtype and (grown["nx"] == 0).all()
+
+
+def test_compare_images_for_refined_version(tmp_path: Path) -> None:
+    store = jobs.LocalStore(tmp_path)
+    ply = tmp_path / "a.ply"
+    ply.write_bytes(b"ply")
+    v1 = add_version(store, "s", {"ply": ply}, mode="reconstruction")
+    v2 = add_version(store, "s", {"ply": ply}, mode="refine", parent=1,
+                     extra={"refine_job": "r1"})  # fmt: skip
+    assert space_refine.compare_images(store, v1) == []
+    assert space_refine.compare_images(store, v2) == []  # job folder missing
+    (tmp_path / "refines" / "r1").mkdir(parents=True)
+    for name in ["before.png", "after.png", "offpath_after.png"]:
+        (tmp_path / "refines" / "r1" / name).write_bytes(b"png")
+    got = space_refine.compare_images(store, v2)
+    assert [c for _, c in got] == [
+        "v1 (before), filmed view",
+        "v2 (refined), filmed view",
+        "v2 (refined), off the filmed path",
+    ]
+
+
+def test_revised_presets_cost_more_than_the_first_run() -> None:
+    # The first Light run (1,500 steps, 60 views) took 725 s; the revision trains more.
+    light = refine_settings.estimate_seconds("Light")
+    assert 900 < light < 2400
+    assert refine_settings.estimate_seconds("Strong") < refine_settings.MAX_S

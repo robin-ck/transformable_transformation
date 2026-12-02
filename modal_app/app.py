@@ -543,9 +543,10 @@ def refine(
             outputs = {"before.png": res.before, "after.png": res.after,
                        "novel_fixed.png": res.example, "scene.ply": res.ply,
                        "scene.splat": res.splat}  # fmt: skip
-            novel_before = res.example.parent / "novel_before.png"
-            if novel_before.is_file():
-                outputs["novel_before.png"] = novel_before
+            for name in ("novel_before.png", "offpath_before.png", "offpath_after.png"):
+                extra = res.before.parent / name  # compare views (design.md)
+                if extra.is_file():
+                    outputs[name] = extra
             commit_files(
                 api, repo, {f"{prefix}/{n}": p for n, p in outputs.items()}, f"Refine {job_id}"
             )

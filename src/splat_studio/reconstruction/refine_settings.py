@@ -19,10 +19,10 @@ LIMITS: dict[str, tuple[int, int]] = {
     "steps": (200, 5000),
     "offset": (2, 40),
 }
-# Starting points, to be tuned on two workshop scenes (tasks.md 5.2).
+# Revised after the first run (design.md); still to be tuned on workshop scenes (5.2).
 PRESETS: dict[str, dict[str, int]] = {
-    "Light": {"rounds": 2, "views": 60, "steps": 1500, "offset": 10},
-    "Strong": {"rounds": 4, "views": 120, "steps": 2500, "offset": 20},
+    "Light": {"rounds": 2, "views": 80, "steps": 3000, "offset": 20},
+    "Strong": {"rounds": 4, "views": 120, "steps": 4000, "offset": 35},
 }
 DEFAULT_PRESET = "Light"
 
@@ -57,12 +57,12 @@ def preset_of(settings: dict) -> str | None:
 
 GPU = "A10G"  # keep in sync with REFINE_GPU in modal_app/app.py
 CPU_CORES = scene_settings.CPU_CORES
-# Not measured yet (tasks.md 5.2); guesses from the reconstruction and edit timings.
-LOAD_S = 90.0  # imports, warming gsplat, loading Difix (first run: a 3.5 GB download)
+# Measured on the first Light run (20261202-142718-58e8ec: 5.3 M Gaussians, 140 frames,
+# A10G): loading 74 s, 2.36 s per cleaned view, 0.105 s per training step, saving 45 s.
+LOAD_S = 40.0  # imports, warming gsplat, loading Difix (cached on the volume)
 DOWNLOAD_S = 60.0  # the scene file and the stored camera data
-FIX_VIEW_S = 0.8  # render one novel view and clean it with Difix (fp32, about 1024 x 576)
-# A training step at 1,600 px on a grown scene; reconstruction's late steps are slower.
-TRAIN_STEP_S = scene_settings.TRAIN_STEP_S * scene_settings.GROWN_FACTOR
+FIX_VIEW_S = 2.4  # render one novel view and clean it with Difix (fp32, about 1024 x 576)
+TRAIN_STEP_S = 0.12  # one step; 0.105 measured, plus densification (a guess)
 SAVING_S = 60.0  # export, upload and the new version
 MAX_S = scene_settings.MAX_S  # the same limit as a reconstruction
 

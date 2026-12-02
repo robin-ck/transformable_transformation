@@ -1318,6 +1318,25 @@ def refine_estimate(scene_id: str | None, preset: str, number: int | None) -> st
     return space_refine.estimate_markdown(preset, camera_data, job, _minutes)[0]
 
 
+def refine_compare(scene_id: str | None, number: int | None):
+    """The Refine tool's compare gallery for the open version (shown for refined ones)."""
+    images = space_refine.compare_images(STORE, _version(scene_id, number))
+    return gr.update(value=[(str(p), c) for p, c in images], visible=bool(images))
+
+
+def on_full_detail(scene_id: str | None, number: int | None, hidden, full: bool, changed):
+    """Show the open version with or without the light copy. `changed`: True for the switch
+    itself; for a version change the viewer is only redrawn while full detail is on."""
+    if not (full or changed):
+        return gr.skip()
+    version = _version(scene_id, number)
+    if version is None:
+        return gr.skip()
+    return scene_html(
+        STORE, version.path, splat=_hidden_splat(version, hidden), full_detail=bool(full)
+    )
+
+
 def on_refine(scene_id, preset, seed, number, placing):
     """Start a refinement of the open version; outputs status and the job id."""
     job, versions = _scene(scene_id)
@@ -2719,6 +2738,13 @@ def build() -> gr.Blocks:
                         with gr.Row():
                             get_ply = gr.Button("Download .ply")
                             get_splat = gr.Button("Download .splat (compressed)")
+                        full_detail = gr.Checkbox(
+                            value=False,
+                            label="Full detail in the viewer",
+                            info="Scenes above 500k Gaussians are shown as a lighter merged "
+                            "copy. Tick to see every Gaussian (view only; big scenes need a "
+                            "lot of browser memory and may not load on a laptop).",
+                        )
                         download = gr.File(label="Download", visible=False, interactive=False)
                     with gr.Column(scale=2, elem_id="scene-tools"):
                         with gr.Tabs(elem_id="scene-tool-tabs"):
@@ -2840,6 +2866,11 @@ def build() -> gr.Blocks:
                                         "Refine scene (research use only)", variant="primary"
                                     )
                                 rf_status = gr.Markdown()
+                                rf_compare = gr.Gallery(
+                                    label="Compare (full detail, rendered on the GPU)",
+                                    columns=2, height="auto", visible=False,
+                                    allow_preview=True, object_fit="contain",
+                                )  # fmt: skip
                             with gr.Tab("Preview", elem_id="tool-preview") as pv_tab:
                                 gr.Markdown(
                                     "Restyle the current view as a 2D image. Aim the camera "
@@ -3211,6 +3242,17 @@ def build() -> gr.Blocks:
         rf_preset.change(*rf_args, show_progress="hidden")
         version.change(*rf_args, show_progress="hidden")
         rf_tab.select(*rf_args, show_progress="hidden")
+        rf_cmp = (refine_compare, [picker, version], rf_compare)
+        version.change(*rf_cmp, show_progress="hidden")
+        rf_tab.select(*rf_cmp, show_progress="hidden")
+        full_detail.input(
+            lambda j, n, h, f: on_full_detail(j, n, h, f, True),
+            [picker, version, hidden, full_detail], viewer,
+        )  # fmt: skip
+        version.change(
+            lambda j, n, h, f: on_full_detail(j, n, h, f, False),
+            [picker, version, hidden, full_detail], viewer, show_progress="hidden",
+        )  # fmt: skip
         clicked(
             rf_go,
             "⏳ Starting…",
