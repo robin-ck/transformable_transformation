@@ -12,7 +12,7 @@ to the start camera.
 
 Walking (keyboard and on-screen pad): W/S or the pad's arrows move forward and back
 along the view, A/D step sideways, Q/E go down and up, Left/Right turn the view in
-place, Up/Down tilt it; Shift moves three times faster. Moving shifts the orbit centre
+place, Up/Down tilt it; Shift moves four times faster. Moving shifts the orbit centre
 along with the camera, so you can walk through the scene instead of stopping at the
 centre, and orbiting still works afterwards. These keys replace the library's own
 (screen panning on WASD, camera roll on the arrows).
@@ -425,6 +425,7 @@ function scenePoint(THREE, viewer, mouse, hide) {
 const KEYS = { KeyW: "fwd", KeyS: "back", KeyA: "left", KeyD: "right", KeyQ: "down",
   KeyE: "up", ArrowUp: "lookU", ArrowDown: "lookD", ArrowLeft: "turnL", ArrowRight: "turnR" };
 function setupWalk(THREE, viewer) {
+  if (viewer.controls) viewer.controls.zoomSpeed = 2;  // wheel zoom, default 1
   const held = new Set();
   let fast = false, last = 0, running = false;
   const future = document.getElementById("future");
@@ -445,8 +446,8 @@ function setupWalk(THREE, viewer) {
     if (flat.lengthSq() < 1e-8) flat.copy(c.up).negate().addScaledVector(up, -c.up.dot(up));
     flat.normalize();
     side.crossVectors(flat, up).normalize();
-    const speed = Math.max(dist, 0.3) * 0.6 * (fast ? 3 : 1) * dt;
-    const turn = 1.2 * (fast ? 2 : 1) * dt;  // radians per second
+    const speed = Math.max(dist, 0.3) * 1.5 * (fast ? 4 : 1) * dt;
+    const turn = 1.8 * (fast ? 2 : 1) * dt;  // radians per second
     move.set(0, 0, 0);
     if (held.has("fwd")) move.addScaledVector(flat, speed);
     if (held.has("back")) move.addScaledVector(flat, -speed);
