@@ -17,6 +17,11 @@ along with the camera, so you can walk through the scene instead of stopping at 
 centre, and orbiting still works afterwards. These keys replace the library's own
 (screen panning on WASD, camera roll on the arrows).
 
+Up direction: scenes are assumed z-up, but some come out upside down or on their
+side. The "Up" button (or the U key) cycles the up direction through +z, -z, +y, -y,
++x and -x; orbiting, walking and "Reset view" follow it, and with a `view_key` the
+choice is kept in the browser's localStorage for that scene.
+
 Look mode: the "Look" button (or the L key) switches left-drag from orbiting around
 the centre to turning the camera where it stands: sideways drags turn it about the
 vertical axis, up and down drags tilt it. Right-drag and the wheel work as before.
@@ -283,6 +288,7 @@ _PAGE = """<!doctype html>
   <span>future</span><button type="button">Back to 3D</button></div></div>
 <div id="bar"><button id="look" title="Drag turns the camera in place instead of orbiting (L)"
   aria-pressed="false">Look: off</button>
+<button id="flip" title="Scene upside down or sideways? Change which way is up (U)">Up: +Z</button>
 <button id="reset" title="Reset view (R)">Reset view</button></div>
 <div id="pad">
   <button data-act="turnL" title="Turn left (Left arrow)">&#x27F2;</button>
@@ -297,7 +303,7 @@ _PAGE = """<!doctype html>
   <button data-act="up" title="Go up (E)">&#x2191;</button>
 </div>
 <div id="help">Drag: orbit (L: look around) · Right-drag: pan · Wheel: zoom · WASD: walk · Q/E: down/up ·
-  Arrows: turn/look · Shift: fast · R: reset</div>
+  Arrows: turn/look · U: flip up · Shift: fast · R: reset</div>
 <div id="placehelp"></div>
 <script type="module">
 const cfg = __CONFIG__;
@@ -329,6 +335,18 @@ const clickHandlers = [];
 
 // Last view (see the module docstring): {position, lookAt} per scene in localStorage.
 const viewKey = cfg.viewKey ? "splat-studio-view:" + cfg.viewKey : null;
+// Up direction (see the module docstring), kept per scene.
+const UPS = [[0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0]];
+const UP_NAMES = ["+Z", "-Z", "+Y", "-Y", "+X", "-X"];
+const upKey = cfg.viewKey ? "splat-studio-up:" + cfg.viewKey : null;
+try {
+  const i = Number(upKey ? localStorage.getItem(upKey) : NaN);
+  if (Number.isInteger(i) && i > 0 && i < UPS.length) cfg.up = UPS[i];
+} catch (err) { /* storage blocked: keep the default */ }
+const upIndex = () => {
+  const i = UPS.findIndex((u) => u.every((c, k) => Math.abs(c - cfg.up[k]) < 1e-6));
+  return i < 0 ? 0 : i;
+};
 function savedView() {
   if (!viewKey || !cfg.restore) return null;
   try {
@@ -660,7 +678,34 @@ try {
     o.update();
   };
   document.getElementById("reset").addEventListener("click", reset);
-  window.addEventListener("keydown", (e) => { if (e.key === "r" || e.key === "R") reset(); });
+  const flipBtn = document.getElementById("flip");
+  flipBtn.textContent = "Up: " + UP_NAMES[upIndex()];
+  const flip = () => {
+    const c = viewer.camera, o = viewer.controls;
+    if (!c || !o) return;
+    const i = (upIndex() + 1) % UPS.length;
+    cfg.up = UPS[i];
+    flipBtn.textContent = "Up: " + UP_NAMES[i];
+    try { if (upKey) localStorage.setItem(upKey, String(i)); } catch (err) { /* ignore */ }
+    const up = new THREE.Vector3(...cfg.up);
+    c.up.copy(up);
+    // Looking straight along the new up would stop the orbit controls: step sideways.
+    const off = c.position.clone().sub(o.target);
+    const dist = Math.max(off.length(), 1e-3);
+    if (Math.abs(off.clone().normalize().dot(up)) > 0.95) {
+      const side = Math.abs(up.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      c.position.copy(o.target).addScaledVector(side, dist * 0.9).addScaledVector(up, dist * 0.4);
+    }
+    c.lookAt(o.target);
+    o.update();
+  };
+  flipBtn.addEventListener("click", flip);
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === "r" || e.key === "R") reset();
+    if (e.code === "KeyU") { e.stopImmediatePropagation(); flip(); }
+  }, true);
   // Region (task 4.4): while on, dragging draws a box instead of moving the camera.
   const area = document.getElementById("area"), box = document.getElementById("box");
   let region = null, start = null;
