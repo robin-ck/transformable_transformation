@@ -111,7 +111,28 @@ def test_fetch_photos_and_mark_used(fake, tmp_path: Path) -> None:
     inbox.mark_used(fake.add("inbox", "a.mp4"))
     used = [f for f in fake.files.values() if f["name"] == "used"]
     assert len(used) == 1  # created once, then reused
-    assert [i.name for i in inbox.items()] == []
+    fake.add("inbox", "new.mov", ago=10)
+    items = inbox.items()
+    assert [(i.name, i.used) for i in items][0] == ("new.mov", False)  # new items first
+    assert {i.name for i in items if i.used} == {"Bridge", "a.mp4"}
+    # A used item can be made into a scene again; it stays in `used`.
+    item, paths = inbox.fetch(folder, tmp_path / "again")
+    assert item.used and len(paths) == 21
+    inbox.mark_used(folder)
+    assert fake.files[folder]["parent"] == used[0]["id"]
+
+
+def test_moving_inbox_records_jobs_in_store(fake, tmp_path: Path) -> None:
+    from splat_studio.space.jobs import LocalStore
+
+    store = LocalStore(tmp_path)
+    inbox = Inbox(fake, "inbox", clock=lambda: NOW, store=store, moves=True)
+    video = fake.add("inbox", "garden.mov")
+    inbox.mark_used(video, "j1")
+    inbox.mark_used(video, "j2")
+    assert store.read_json(drive.USED_PATH) == {"jobs": {video: ["j1", "j2"]}}
+    [item] = inbox.items()
+    assert item.used and item.jobs == ["j1", "j2"]
 
 
 def test_fetch_refuses_before_downloading(fake, tmp_path: Path) -> None:
@@ -204,21 +225,19 @@ def test_public_mode_settles_by_count_and_records_used(tmp_path: Path) -> None:
     assert item.kind == "video" and paths[0].is_file()
     inbox.mark_used(video)
     assert store.read_json(drive.USED_PATH) == {"ids": [video]}
-    assert [i.name for i in inbox.items()] == ["Bridge"]
+    assert [(i.name, i.used) for i in inbox.items()] == [("Bridge", False), ("garden.mov", True)]
 
 
-def test_item_of_a_failed_job_comes_back(tmp_path: Path) -> None:
+def test_used_items_keep_their_jobs_and_can_be_redone(tmp_path: Path) -> None:
     from splat_studio.space.jobs import LocalStore
 
     fake, store = PublicFake(), LocalStore(tmp_path)
     inbox = Inbox(fake, "inbox", clock=lambda: NOW, store=store)
     video = fake.add("inbox", "garden.mov")
-    store.write_json(drive.JOB_PATH.format("j1"), {"status": "running"})
-    inbox.mark_used(video, "j1")
-    assert store.read_json(drive.USED_PATH) == {"ids": [video], "jobs": {video: "j1"}}
-    assert inbox.items() == []
-    store.write_json(drive.JOB_PATH.format("j1"), {"status": "failed"})
-    assert [i.name for i in inbox.items()] == ["garden.mov"]  # failed: pick it again
-    store.write_json(drive.JOB_PATH.format("j2"), {"status": "done"})
-    inbox.mark_used(video, "j2")  # the retry replaces the failed job
-    assert inbox.items() == []
+    store.write_json(drive.USED_PATH, {"ids": [video], "jobs": {video: "j1"}})  # older format
+    [item] = inbox.items()
+    assert item.used and item.usable and item.jobs == ["j1"]
+    inbox.fetch(video, tmp_path / "dl")
+    inbox.mark_used(video, "j2")
+    assert store.read_json(drive.USED_PATH) == {"ids": [video], "jobs": {video: ["j1", "j2"]}}
+    assert inbox.items()[0].jobs == ["j1", "j2"]

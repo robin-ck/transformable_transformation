@@ -21,3 +21,9 @@
 - [x] 4.1 `PublicDrive` (public folder view and download links), used items in `drive_inbox/used.json`, folder from `drive_inbox/config.json`; tests with a parsed sample page and a fake without sizes or dates
 - [x] 4.2 `drive_inbox/config.json` written to the dataset with the inbox folder
 - [ ] 4.3 On the deployed Space: the list shows the folder's items; one video goes through
+
+## 5. One flow, redo used items
+- [x] 5.1 New scene tab in three steps: 1. Input (Upload | Google Drive tabs), 2. Speed and quality (shared), 3. one Create scene button for the selected input
+- [x] 5.2 The Drive list is a table (Item, Input, Status); click a row to pick it. Used items stay listed with the status of the scene job made from them and can be picked again
+- [x] 5.3 `drive.py`: `InboxItem.used` and `.jobs`; `items()` lists used items (from the `used` subfolder or `used.json`) after new ones; `used.json` keeps all jobs per item (older single-job entries still read); the service-account inbox also records jobs in the store; tests in `tests/test_drive.py`
+- [x] 5.4 ruff + pytest (283 passed, 2 skipped); local Space with a fake Drive: picking a used item enables Create scene, an unusable item cannot be picked
