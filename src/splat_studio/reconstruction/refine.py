@@ -9,7 +9,7 @@ Gaussians and its training cameras:
 2. Fix: render each novel camera and clean the render with Difix, with the nearest real
    frame as the reference image (`difix_ref`).
 3. Train: continue training the Gaussians on the real frames and the fixed views (lower
-   loss weight), without densification, so only parameters change.
+   loss weight), with gsplat's densification, so blurry parts can gain Gaussians (capped).
 
 The camera code is plain numpy (tested without a GPU). `run_refine` needs torch, gsplat
 (with its examples' COLMAP parser) and Difix's pipeline; it runs in the Modal worker.
@@ -34,8 +34,12 @@ from . import refine_settings
 DIFIX_PROMPT = "remove degradation"  # the prompt Difix was trained with
 DIFIX_TIMESTEP = 199
 DIFIX_PIXELS = 1024 * 576  # Difix's training resolution (model card)
-FIXED_WEIGHT = 0.3  # loss weight of a fixed view relative to a real frame
-REAL_SHARE = 0.5  # share of training steps on real frames
+FIXED_WEIGHT = 0.6  # loss weight of a fixed view relative to a real frame
+REAL_SHARE = 0.4  # share of training steps on real frames
+MAX_GROWTH = 1.5  # densification stops at this many times the starting Gaussians
+MAX_GAUSSIANS = 8_000_000  # and at this many (A10G memory)
+GROW_STOP_BEFORE_END = 500  # steps at the end without growing, so new Gaussians settle
+COMPARE_FILES = ("before.png", "after.png", "offpath_before.png", "offpath_after.png")
 MIN_FRAME_PSNR = 18.0  # dB; a training view of a matching frame is normally above 22
 MAX_TURN_DEG = 0.5  # novel-view turn per percent of offset in the last round
 REF_MAX_ANGLE_DEG = 60.0  # reference frames must look roughly the same way
@@ -178,6 +182,17 @@ def difix_size(width: int, height: int, pixels: int = DIFIX_PIXELS) -> tuple[int
     return w, h
 
 
+def rows_for(v: np.ndarray, arrays: dict[str, np.ndarray]) -> np.ndarray:
+    """PLY rows for trained arrays; their count may differ from `v`'s after densification.
+
+    Same fields as `v`; fields the trainer does not know (e.g. normals) are zero.
+    """
+    from splat_studio.editing.scene_edit import join_ply
+
+    n = len(arrays["means"])
+    return join_ply(v if n == len(v) else np.zeros(n, dtype=v.dtype), arrays)
+
+
 # --- GPU side ---------------------------------------------------------------------------
 
 
@@ -272,7 +287,7 @@ def run_refine(
     import torch.nn.functional as F
 
     from splat_studio.editing.edit_worker import _save, _ssim_loss
-    from splat_studio.editing.scene_edit import join_ply, sh_degree, split_ply
+    from splat_studio.editing.scene_edit import sh_degree, split_ply
 
     from . import errors
     from .export import read_ply, to_splat_bytes, write_ply
@@ -292,10 +307,12 @@ def run_refine(
     if len(c2ws) < 2:
         raise errors.refine_failed("fewer than two training frames")
     v = read_ply(ply_path)
-    p = {
-        k: torch.nn.Parameter(torch.as_tensor(np.ascontiguousarray(a), device="cuda"))
-        for k, a in split_ply(v).items()
-    }
+    p = torch.nn.ParameterDict(
+        {
+            k: torch.nn.Parameter(torch.as_tensor(np.ascontiguousarray(a), device="cuda"))
+            for k, a in split_ply(v).items()
+        }
+    )
     degree = sh_degree(1 + p["shN"].shape[1])
     stage("load_scene")
 
@@ -303,9 +320,10 @@ def run_refine(
         return torch.as_tensor(np.ascontiguousarray(a), dtype=torch.float32, device="cuda")
 
     def render(c2w: np.ndarray, k: np.ndarray, w: int, h: int):
+        """Render (H,W,3) and gsplat's info (for densification)."""
         from gsplat import rasterization
 
-        out, _, _ = rasterization(
+        out, _, info = rasterization(
             means=p["means"],
             quats=p["quats"],
             scales=torch.exp(p["scales"]),
@@ -317,7 +335,7 @@ def run_refine(
             width=w,
             height=h,
         )
-        return out[0]
+        return out[0], info
 
     def frame(i: int):
         return torch.as_tensor(images[i], device="cuda").float() / 255
@@ -325,34 +343,62 @@ def run_refine(
     def size(i: int) -> tuple[int, int]:
         return images[i].shape[1], images[i].shape[0]
 
-    with torch.no_grad():
-        first = render(c2ws[0], ks[0], *size(0)).clamp(0, 1)
+    # Compare views (design.md): a filmed view and the furthest off-path view, rendered
+    # before and after at full detail.
+    off_path = novel_cameras(c2ws, s["rounds"], s["rounds"], 1, s["offset"], seed=seed)[0]
+
+    def compare_views(tag: str) -> tuple[Path, Path, object]:
+        with torch.no_grad():
+            filmed = render(c2ws[0], ks[0], *size(0))[0].clamp(0, 1)
+            off = render(off_path.c2w, ks[off_path.source], *size(off_path.source))[0]
+        return (
+            _save(filmed, out_dir / f"{tag}.png"),
+            _save(off.clamp(0, 1), out_dir / f"offpath_{tag}.png"),
+            filmed,
+        )
+
+    before, _, first = compare_views("before")
     match = psnr(first.cpu().numpy(), images[0] / 255)
     if check_frames and match < MIN_FRAME_PSNR:
         raise errors.refine_frame_mismatch(match)
-    before = _save(first, out_dir / "before.png")
     stage("check_frames")
 
-    opt = torch.optim.Adam(
-        [
-            {"params": [p["means"]], "lr": 1.6e-5 * scene_scale},
-            {"params": [p["scales"]], "lr": 5e-3},
-            {"params": [p["quats"]], "lr": 1e-3},
-            {"params": [p["opacities"]], "lr": 5e-2},
-            {"params": [p["sh0"]], "lr": 2.5e-3},
-            {"params": [p["shN"]], "lr": 2.5e-3 / 20},
-        ],
-        eps=1e-15,
-    )
-    ssim = _ssim_loss()
+    from gsplat.strategy import DefaultStrategy
 
-    def step_on(img, target, weight: float):
+    lrs = {"means": 1.6e-5 * scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2,
+           "sh0": 2.5e-3, "shN": 2.5e-3 / 20}  # fmt: skip
+    optimizers = {
+        k: torch.optim.Adam([{"params": p[k], "lr": lr, "name": k}], eps=1e-15)
+        for k, lr in lrs.items()
+    }
+    total = s["rounds"] * s["steps"]
+    start = len(v)
+    cap = max(start, min(int(start * MAX_GROWTH), MAX_GAUSSIANS))
+    strategy = DefaultStrategy(
+        refine_start_iter=0,
+        refine_stop_iter=max(0, total - GROW_STOP_BEFORE_END),
+        reset_every=10**9,  # an opacity reset would undo the scene's training
+        refine_every=100,
+    )
+    strategy.check_sanity(p, optimizers)
+    state = strategy.initialize_state(scene_scale=scene_scale)
+    ssim = _ssim_loss()
+    step = [0]
+
+    def step_on(c2w, k, w, h, target, weight: float) -> float:
+        img, info = render(c2w, k, w, h)
+        strategy.step_pre_backward(p, optimizers, state, step[0], info)
         loss = F.l1_loss(img, target)
         if ssim is not None:
             loss = 0.8 * loss + 0.2 * ssim(img, target)
-        opt.zero_grad(set_to_none=True)
         (weight * loss).backward()
-        opt.step()
+        for o in optimizers.values():
+            o.step()
+            o.zero_grad(set_to_none=True)
+        strategy.step_post_backward(p, optimizers, state, step[0], info, packed=False)
+        if len(p["means"]) >= cap:
+            strategy.refine_stop_iter = 0  # cap reached: no more growing or pruning
+        step[0] += 1
         return float(loss)
 
     fixed: list[tuple[NovelCamera, torch.Tensor]] = []
@@ -363,7 +409,7 @@ def run_refine(
         with torch.no_grad():
             for n, cam in enumerate(cams):
                 w, h = size(cam.source)
-                img = render(cam.c2w, ks[cam.source], w, h).clamp(0, 1)
+                img = render(cam.c2w, ks[cam.source], w, h)[0].clamp(0, 1)
                 ref = frame(cam.reference)
                 if ref.shape[:2] != img.shape[:2]:
                     ref = F.interpolate(ref.permute(2, 0, 1)[None], size=img.shape[:2],
@@ -377,23 +423,20 @@ def run_refine(
         for _ in range(s["steps"]):
             if random.random() < REAL_SHARE:
                 i = random.randrange(len(c2ws))
-                loss = step_on(render(c2ws[i], ks[i], *size(i)), frame(i), 1.0)
+                loss = step_on(c2ws[i], ks[i], *size(i), frame(i), 1.0)
             else:
                 cam, target = fixed[random.randrange(len(fixed))]
-                w, h = size(cam.source)
                 tgt = target.to("cuda").float() / 255
-                step_on(render(cam.c2w, ks[cam.source], w, h), tgt, FIXED_WEIGHT)
+                step_on(cam.c2w, ks[cam.source], *size(cam.source), tgt, FIXED_WEIGHT)
         stage(f"train_round_{r}")
 
     arrays = {k: a.detach().cpu().numpy() for k, a in p.items()}
     arrays["quats"] /= np.linalg.norm(arrays["quats"], axis=1, keepdims=True) + 1e-12
-    refined = join_ply(v, arrays)
+    refined = rows_for(v, arrays)
     ply, splat = out_dir / "scene.ply", out_dir / "scene.splat"
     write_ply(ply, refined)
     splat.write_bytes(to_splat_bytes(refined))
-    with torch.no_grad():
-        after_img = render(c2ws[0], ks[0], *size(0)).clamp(0, 1)
-    after = _save(after_img, out_dir / "after.png")
+    after, _, after_img = compare_views("after")
     stage("export")
     return RefineResult(
         ply=ply,
@@ -401,10 +444,12 @@ def run_refine(
         before=before,
         after=after,
         example=example or after,
-        num_gaussians=len(v),
+        num_gaussians=len(refined),
         stats={
             "frames": len(c2ws),
             "fixed_views": len(fixed),
+            "gaussians_before": start,
+            "gaussians_after": len(refined),
             "frame_psnr": round(match, 2),
             "frame_psnr_after": round(psnr(after_img.cpu().numpy(), images[0] / 255), 2),
             "loss": round(loss, 4),

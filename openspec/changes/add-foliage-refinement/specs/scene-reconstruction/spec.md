@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Scene refinement
-The system SHALL let the user refine a reconstructed scene version with a diffusion model that cleans rendered views (Difix3D+), and SHALL save the result as a new version without changing the original. The user SHALL choose Light or Strong and SHALL see the estimated GPU time and cost before starting; settings above the per-job time limit SHALL be refused before any GPU work. Because the model's licence allows research use only, the action SHALL be labelled "research use only" and SHALL never run by default. Each refined version SHALL record the model and its revision, the settings and the seed, and SHALL be marked as refined in the History tab.
+The system SHALL let the user refine a reconstructed scene version with a diffusion model that cleans rendered views (Difix3D+), and SHALL save the result as a new version without changing the original. The user SHALL choose Light or Strong and SHALL see the estimated GPU time and cost before starting; settings above the per-job time limit SHALL be refused before any GPU work. Because the model's licence allows research use only, the action SHALL be labelled "research use only" and SHALL never run by default. Each refined version SHALL record the model and its revision, the settings and the seed, and SHALL be marked as refined in the History tab. Refinement MAY add Gaussians where the cleaned views need more detail, up to a cap. The user SHALL be able to compare a refined version with the version it was made from at full detail.
 
 #### Scenario: Refine a scene
 - **WHEN** the user opens version 1 of a landscape scene, picks Light and clicks "Refine scene"
@@ -20,6 +20,14 @@ The system SHALL let the user refine a reconstructed scene version with a diffus
 #### Scenario: Too long
 - **WHEN** the chosen setting is estimated to take longer than the time limit
 - **THEN** the estimate says so and "Refine scene" refuses to start
+
+#### Scenario: Compare a refined version
+- **WHEN** a refined version is open
+- **THEN** the Refine tool shows full-detail renders of the same views of the version it was made from and of the refined version: one from a filmed camera and one off the filmed path
+
+#### Scenario: Full detail in the viewer
+- **WHEN** the user switches on "Full detail" for the viewer
+- **THEN** the viewer shows the open version with all its Gaussians instead of the lighter merged copy, until it is switched off (view only; downloads and edits are unchanged)
 
 #### Scenario: Refinement fails
 - **WHEN** the refinement job fails (for example the model cannot be loaded)

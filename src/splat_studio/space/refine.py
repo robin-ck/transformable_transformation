@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from pathlib import Path
 
 from splat_studio.reconstruction import refine_settings
 from splat_studio.reconstruction import settings as scene_settings
@@ -25,8 +26,8 @@ INTRO = (
     "not more accurate. **Research use only** (NVIDIA licence, non-commercial)."
 )
 PRESET_HINT = {
-    "Light": "2 rounds, about 60 new views each; views stay close to the filmed path.",
-    "Strong": "4 rounds, about 120 new views each; views move further off the path.",
+    "Light": "2 rounds of 80 new views, up to 20 % off the filmed path.",
+    "Strong": "4 rounds of 120 new views, up to 35 % off the path; slower.",
 }
 STAGE_NAMES = {"loading": "loading", "poses": "camera positions", "fixing": "cleaning views",
                "training": "training", "saving": "saving"}  # fmt: skip
@@ -120,3 +121,33 @@ def estimate_markdown(
         f"measured yet, so treat it as a rough guess.{older}",
         True,
     )
+
+
+# Compare views the worker renders (design.md): file in refines/<job>/, which version, view.
+COMPARE = (
+    ("before.png", "parent", "filmed view"),
+    ("after.png", "refined", "filmed view"),
+    ("offpath_before.png", "parent", "off the filmed path"),
+    ("offpath_after.png", "refined", "off the filmed path"),
+)
+
+
+def compare_images(store: Store, version: Version | None) -> list[tuple[Path, str]]:
+    """Full-detail before/after renders of a refined version, with captions; else []."""
+    if version is None or version.mode != "refine":
+        return []
+    meta = store.read_json(f"{version.path}/version.json") or {}
+    job = meta.get("refine_job")
+    if not job:
+        return []
+    out = []
+    for name, which, view in COMPARE:
+        try:
+            local = store.download(f"refines/{job}/{name}")
+        except Exception:  # missing or unreachable: show the others
+            local = None
+        if local is not None:
+            number = version.parent if which == "parent" else version.number
+            out.append((local, f"v{number} ({'refined' if which == 'refined' else 'before'}), "
+                        f"{view}"))  # fmt: skip
+    return out

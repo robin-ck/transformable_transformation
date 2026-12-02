@@ -577,3 +577,16 @@ def test_scene_html_keeps_the_last_view_per_scene(tmp_path: Path) -> None:
     doc = html.unescape(viewer.scene_html(store, "scenes/j1/v2", camera=cam))
     assert '"viewKey": "j1"' in doc and '"restore": false' in doc  # a reload keeps its camera
     assert '"viewKey": null' in viewer.viewer_document("/s.splat", cam)
+
+
+def test_scene_html_full_detail_skips_light_copy(tmp_path: Path, monkeypatch) -> None:
+    store = jobs.LocalStore(tmp_path)
+    (tmp_path / "scenes/j1/v1").mkdir(parents=True)
+    _write_splat(tmp_path / "scenes/j1/v1/scene.splat", np.ones((10, 3), np.float32))
+    light = tmp_path / "light" / "merged.splat"
+    light.parent.mkdir()
+    light.write_bytes(b"")
+    monkeypatch.setattr(viewer, "light_splat", lambda src, cache: light)
+    assert "light/merged.splat" in viewer.scene_html(store, "scenes/j1/v1")
+    full = viewer.scene_html(store, "scenes/j1/v1", full_detail=True)
+    assert "scenes/j1/v1/scene.splat" in full and "merged" not in full

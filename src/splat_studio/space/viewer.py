@@ -820,6 +820,7 @@ def scene_html(
     placement: dict | None = None,
     splat: Path | None = None,
     camera: Camera | None = None,
+    full_detail: bool = False,
 ) -> str:
     """Viewer (or a message) for the scene version stored under `scene_path`.
 
@@ -827,7 +828,8 @@ def scene_html(
     `splat` gives a local file to show instead (e.g. with hidden objects removed).
     With `object_path` (an object job folder) and `placement` (`Placement.to_viewer()`,
     plus optional "floor" and "visible"), the generated object is shown too and can be
-    moved live. `camera` keeps the user's view across a reload.
+    moved live. `camera` keeps the user's view across a reload. `full_detail` shows all
+    Gaussians instead of the lighter copy of a big scene (add-foliage-refinement).
     """
     if not scene_path:
         return placeholder("Pick a finished scene to view it here.", height)
@@ -857,7 +859,7 @@ def scene_html(
     restore_view = camera is None
     camera = Camera(camera.position, camera.look_at, up) if camera else camera_for(positions, up)
     try:  # the browser gets a lighter copy of big scenes (see `light`)
-        shown = light_splat(splat, Path(store.file_dir) / "light")
+        shown = splat if full_detail else light_splat(splat, Path(store.file_dir) / "light")
     except Exception:  # memory, disk or a bad file: show the full scene instead
         shown = splat
     return viewer_iframe(

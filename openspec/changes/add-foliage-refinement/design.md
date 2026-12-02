@@ -9,15 +9,21 @@ Starting from the scene's Gaussians and its training cameras:
 
 | Setting | Rounds | Novel views per round | Steps per round | Offset in last round |
 |---|---|---|---|---|
-| Light | 2 | 60 | 1,500 | 10 % of the camera spread |
-| Strong | 4 | 120 | 2,500 | 20 % of the camera spread |
+| Light | 2 | 80 | 3,000 | 20 % of the camera spread |
+| Strong | 4 | 120 | 4,000 | 35 % of the camera spread |
 
-Each novel view starts at a training camera, moves up to half-way to its nearest neighbour (`refine.novel_cameras`), then sideways and slightly up by up to the offset, and turns a little. Half of the training steps use real frames (weight 1), half fixed views (weight 0.3).
+Each novel view starts at a training camera, moves up to half-way to its nearest neighbour (`refine.novel_cameras`), then sideways and slightly up by up to the offset, and turns a little. 40 % of the training steps use real frames (weight 1), 60 % fixed views (weight 0.6). First version (before the revision): Light 2 x 60 views, 1,500 steps, 10 %; Strong 4 x 120, 2,500, 20 %; 50 % real frames, fixed weight 0.3; no densification. That changed too little (proposal, Revision).
+
+## Densification
+Training uses gsplat's `DefaultStrategy` (grow by 2D gradient, split or duplicate, prune transparent Gaussians), so cleaned views can add detail where the scene is blurry. Opacity resets are off (they would undo the scene's training), and growth stops at 1.5 times the starting count or 8 M Gaussians (A10G memory), and 500 steps before the end so new Gaussians settle.
+
+## Compare views
+Before training, the job renders a filmed view (the first training frame) and the first novel camera of the last round (furthest off the path), and renders both again after training: `compare_*.png` in `refines/<job>/`. The Space shows them for a refined version; they are full detail, unlike the browser viewer's merged copy.
 
 These values are starting points and will be tuned on two workshop scenes (task 5.2).
 
 ## Training from an existing scene
-`simple_trainer.py` starts from COLMAP points, not from a `.ply`. `refine.py` instead loads the scene's Gaussians from `scene.ply` into gsplat's `Parser`/`Dataset` and `rasterization` directly, using a small training loop with gsplat's default strategy and densification off (only parameters are updated). This avoids depending on the trainer's checkpoint format, and it works for older scenes, whose checkpoints were never stored.
+`simple_trainer.py` starts from COLMAP points, not from a `.ply`. `refine.py` instead loads the scene's Gaussians from `scene.ply` and the cameras from gsplat's `Parser`/`Dataset`, and trains with `rasterization` in a small loop with gsplat's default strategy (see Densification). This avoids depending on the trainer's checkpoint format, and it works for older scenes, whose checkpoints were never stored.
 
 ## Camera data
 `reconstruct` uploads `jobs/{id}/colmap/sparse/0/*` and `jobs/{id}/colmap/images/*` (the resized training frames). Refinement of an older scene first runs `frames` and `colmap` from `jobs/{id}/input/` with the job's recorded settings, then saves that camera data too, so a second refinement is cheaper. The Gaussians stay in the frame of the stored `.ply`, so the newly estimated poses must match it; if a rerun gives a different frame, refinement refuses with a message (checked by rendering one training view and comparing it to its frame, PSNR threshold).

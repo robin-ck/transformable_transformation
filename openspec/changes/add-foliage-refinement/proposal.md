@@ -24,3 +24,11 @@ Trees, leaves and grass in landscape scenes come out blurry or as fuzzy halos, b
 - Risk: Difix's code and weights may need newer torch or diffusers than the gsplat image (torch 2.4.1). Task 2.1 checks this first, before any other work.
 - Risk: invented detail. Refined versions are labelled, and the original version is always kept.
 - No breaking changes.
+
+## Revision (2026-12-02, after the first test run)
+The first Light run (scene 20261202-133337-6ab783, 12 min, $0.26) changed little: training-view PSNR 24.0 to 24.7 dB, and no visible difference in the viewer. Causes: the viewer shows scenes above 500k Gaussians as a merged copy, the novel views stayed close to the filmed path, no Gaussians were added, and the cleaned views had little weight. Changes:
+- Densification (gsplat's default strategy) while training on the cleaned views, capped at 1.5 times the Gaussians (at most 8 M).
+- Cleaned views weigh more (0.6, 60 % of the steps); Light and Strong move views further off the path and train longer. This roughly doubles time and cost (estimates: Light about 21 min and $0.45, Strong about 54 min and $1.16).
+- Compare: the job renders one filmed view and one off-path view before and after at full detail; the Refine tool shows them for a refined version.
+- "Full detail" switch for the viewer (view only).
+- Estimates use the measured times (2.4 s per cleaned view, about 0.1 s per training step).
