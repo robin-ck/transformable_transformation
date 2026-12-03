@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from splat_studio import __version__
 from splat_studio.space import build_info
 
@@ -25,4 +27,6 @@ def test_load_bad_file_falls_back(tmp_path, monkeypatch):
 
 def test_from_git_in_repo():
     info = build_info.from_git()
+    if not info:
+        pytest.skip("git not available")
     assert len(info["commit"]) == 40 and info["branch"]
