@@ -42,6 +42,7 @@ from splat_studio.editing.scene_edit import (  # noqa: E402
 )
 from splat_studio.reconstruction import settings as scene_settings  # noqa: E402
 from splat_studio.space import (  # noqa: E402
+    build_info,
     drive,
     futures,
     prompt_log,
@@ -874,6 +875,7 @@ window.addEventListener("message", (e) => {
 TOOLS_HEAD = """<script>
 (() => {
   const TOOLS = __TOOLS__;
+  const BUILD = __BUILD__;
   const SEL = {
     dialog: ".api-docs .api-docs-wrap", title: ".title",
     tabs: "#scene-tool-tabs", column: "#scene-tools",
@@ -950,6 +952,12 @@ TOOLS_HEAD = """<script>
       if (!panel._home) panel._home = panel.parentNode;
       sec.after(panel);
     }
+    if (!dlg.querySelector("#build-info")) {  // version, branch, commit and its date
+      const b = document.createElement("p");
+      b.id = "build-info"; b.textContent = BUILD;
+      b.style.cssText = "opacity: .6; font-size: .8em; padding: 0 var(--size-4, 16px);";
+      sec.before(b);
+    }
     sec.querySelectorAll("input[data-tool]").forEach((c) => {
       c.checked = !hidden.includes(c.dataset.tool);
     });
@@ -979,7 +987,9 @@ TOOLS_HEAD = """<script>
     run();
   }, 300);
 })();
-</script>""".replace("__TOOLS__", json.dumps(tool_options.TOOLS))
+</script>""".replace("__TOOLS__", json.dumps(tool_options.TOOLS)).replace(
+    "__BUILD__", json.dumps(build_info.label(build_info.load()))
+)
 HIDDEN_TOOLS: list[list[str]] = []  # cached global choice (one entry once read)
 
 
