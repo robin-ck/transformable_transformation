@@ -27,6 +27,8 @@ class FakeClient:
 
 def _setup():
     setup = viewpoints.default_setup()
+    text = "\n".join(f"{label}: {body}" for label, body in viewpoints.DEFAULT_STARTERS)
+    setup.starters = viewpoints.parse_starters(text)  # old futures still record starters
     vp = viewpoints.add_viewpoint(setup, "bridge", 2, CAM)
     return setup, vp
 

@@ -28,6 +28,9 @@ from .jobs import Store
 MAX_NAME = 40
 MAX_LABEL = 30
 MAX_STARTER = 200
+SPEEDS = ("fast", "quality")  # futures.SPEEDS (no import: futures imports this)
+DEFAULT_SPEED = "fast"
+MAX_SEED = 2**31 - 1
 # Starters a scene begins with; the user can change or remove them.
 DEFAULT_STARTERS = (
     ("nature first", "a natural river landscape with wide reed beds, willows and wildflower "
@@ -66,16 +69,28 @@ class Starter:
 @dataclass
 class Setup:
     viewpoints: list[Viewpoint] = field(default_factory=list)
+    # No longer shown (redesign-futures-tab); read and written back so nothing is lost.
     starters: list[Starter] = field(default_factory=list)
-    editor: str = models.DEFAULT_EDITOR
+    # Models ticked by default in the Futures tab, then seed and speed (Settings dialog).
+    editors: list[str] = field(default_factory=lambda: [models.DEFAULT_EDITOR])
+    seed: int = 0
+    speed: str = DEFAULT_SPEED
     # Editor instruction texts changed from `editing.instructions.DEFAULTS` (key -> text).
     instructions: dict = field(default_factory=dict)
+
+    @property
+    def editor(self) -> str:
+        """The first default model (Detect and older code paths use one editor)."""
+        return self.editors[0] if self.editors else models.DEFAULT_EDITOR
 
     def to_dict(self) -> dict:
         return {
             "viewpoints": [asdict(v) for v in self.ordered()],
             "starters": [asdict(s) for s in self.starters],
-            "editor": self.editor,
+            "editor": self.editor,  # for Spaces from before redesign-futures-tab
+            "editors": list(self.editors),
+            "seed": int(self.seed),
+            "speed": self.speed,
             "instructions": dict(self.instructions),
         }
 
@@ -84,7 +99,13 @@ class Setup:
         vps = [Viewpoint(**{k: v[k] for k in v if k in Viewpoint.__dataclass_fields__})
                for v in d.get("viewpoints", [])]  # fmt: skip
         starters = [Starter(s["id"], s["label"], s["text"]) for s in d.get("starters", [])]
-        return cls(vps, starters, d.get("editor") or models.DEFAULT_EDITOR,
+        editors = [k for k in (d.get("editors") or [d.get("editor")]) if k in models.EDITORS]
+        speed = d.get("speed") if d.get("speed") in SPEEDS else DEFAULT_SPEED
+        try:
+            seed = int(d.get("seed") or 0)
+        except (TypeError, ValueError):
+            seed = 0
+        return cls(vps, starters, editors or [models.DEFAULT_EDITOR], seed, speed,
                    dict(d.get("instructions") or {}))  # fmt: skip
 
     def ordered(self) -> list[Viewpoint]:
@@ -107,11 +128,11 @@ def view_prefix(scene_id: str, vp_id: str) -> str:
 
 
 def default_setup() -> Setup:
-    return Setup(starters=[Starter(_slug(label), label, text) for label, text in DEFAULT_STARTERS])
+    return Setup()
 
 
 def load_setup(store: Store, scene_id: str) -> Setup:
-    """The scene's setup; a scene without one gets no viewpoints and the default starters."""
+    """The scene's setup; a scene without one gets no viewpoints and the defaults."""
     data = store.read_json(setup_path(scene_id))
     return Setup.from_dict(data) if data else default_setup()
 
@@ -244,10 +265,32 @@ def starters_text(starters: list[Starter]) -> str:
 
 
 def set_editor(setup: Setup, key: str) -> Setup:
-    """Choose the scene's editor among the registered ones; raises ViewpointError."""
+    """Make `key` the only default model; raises ViewpointError."""
     try:
         spec = models.editor_spec(key)
     except KeyError as e:
         raise ViewpointError(str(e)) from e
-    setup.editor = spec.key
+    setup.editors = [spec.key]
+    return setup
+
+
+def set_future_settings(setup: Setup, editors: list[str] | None, seed, speed: str | None) -> Setup:
+    """Default models, seed and speed of the Futures tab (Settings dialog); raises
+    ViewpointError for no model, an unknown model or speed, or a bad seed."""
+    chosen = list(dict.fromkeys(editors or []))
+    if not chosen:
+        raise ViewpointError("Tick at least one model.")
+    unknown = [k for k in chosen if k not in models.EDITORS]
+    if unknown:
+        raise ViewpointError(f"Unknown model {unknown[0]!r}; refresh the page.")
+    if speed not in SPEEDS:
+        raise ViewpointError(f"Unknown speed {speed!r}; pick one of {', '.join(SPEEDS)}.")
+    try:
+        value = int(seed or 0)
+    except (TypeError, ValueError) as e:
+        raise ViewpointError("The seed must be a whole number.") from e
+    if not 0 <= value <= MAX_SEED:
+        raise ViewpointError(f"The seed must be between 0 and {MAX_SEED}.")
+    setup.editors = [k for k in models.EDITORS if k in chosen]
+    setup.seed, setup.speed = value, speed
     return setup
