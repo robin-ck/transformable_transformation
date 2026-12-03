@@ -154,6 +154,8 @@ def settings_label(job: Job) -> str:
     if job.kind == "video":
         parts.append(f"{p['frames']} frames")
     parts.append(f"{p['max_side']:,} px")
+    if p.get("sharp_foliage"):
+        parts.append("sharp foliage")
     try:
         name = scene_settings.preset_of({k: p[k] for k in SCENE_KEYS})
     except ValueError:
@@ -200,8 +202,8 @@ SCENE_SLIDERS = {  # label, slider step, hint
     "steps": (
         "Training steps",
         500,
-        "More steps give a sharper scene. About 5 s per 100 steps at 1,600 px, "
-        "and more after 7,000 steps, as the scene keeps growing until 15,000.",
+        "More steps give a sharper scene. About 5 s per 100 steps at 1,600 px, and "
+        "more in the second half of training, once the scene has grown.",
     ),
     "frames": (
         "Frames from the video",
@@ -220,9 +222,22 @@ STAGE_NAMES = {"frames": "frames", "poses": "camera positions", "training": "tra
                "saving": "saving"}  # fmt: skip
 
 
-def scene_estimate(photos, steps, frames, max_side) -> str:
-    """Markdown: rough GPU time and cost of a new scene, with the parts that make it up."""
+FOLIAGE_INFO = (
+    "Trees, hedges and grass come out sharper and less see-through. The scene grows more "
+    "Gaussians, so training takes longer (about a fifth, not yet measured) and its files "
+    "are larger. Not yet compared for quality."
+)
+
+
+def new_scene_settings(steps, frames, max_side, foliage=False) -> dict:
+    """The settings dict for `scene_settings.check_settings` from the New scene inputs."""
     settings = dict(zip(SCENE_KEYS, (steps, frames, max_side), strict=True))
+    return {**settings, "sharp_foliage": bool(foliage)}
+
+
+def scene_estimate(photos, steps, frames, max_side, foliage=False) -> str:
+    """Markdown: rough GPU time and cost of a new scene, with the parts that make it up."""
+    settings = new_scene_settings(steps, frames, max_side, foliage)
     try:
         parts = scene_settings.estimate_breakdown(settings, photos)
         scene_settings.check_time(settings, photos)
@@ -244,21 +259,21 @@ def scene_estimate(photos, steps, frames, max_side) -> str:
     )
 
 
-def on_scene_preset(name, photos):
+def on_scene_preset(name, photos, foliage=False):
     """Preset picked: set the sliders to it and update the estimate."""
     if name not in scene_settings.PRESETS:
         return [gr.skip()] * len(SCENE_KEYS) + [gr.skip()]
     values = [scene_settings.PRESETS[name][k] for k in SCENE_KEYS]
-    return [*values, scene_estimate(photos, *values)]
+    return [*values, scene_estimate(photos, *values, foliage)]
 
 
-def on_scene_slider(photos, *values):
+def on_scene_slider(photos, foliage, *values):
     """A slider moved: show the matching preset (or Custom) and update the estimate."""
     try:
         name = scene_settings.preset_of(dict(zip(SCENE_KEYS, values, strict=True))) or CUSTOM
     except ValueError:
         name = CUSTOM
-    return name, scene_estimate(photos, *values)
+    return name, scene_estimate(photos, *values, foliage)
 
 
 def scene_choices(jobs: list[Job]) -> list[tuple[str, str]]:
@@ -2454,12 +2469,12 @@ def _start_scene(upload, settings: dict):
     return f"**Job {job.job_id} started.** It appears in the list below.", job
 
 
-def on_create(files: list[str] | None, steps, frames, max_side):
+def on_create(files: list[str] | None, steps, frames, max_side, foliage=False):
     try:
         upload = validate_upload(files)
     except UploadError as e:
         return f"**Upload rejected.** {e}", jobs_table()
-    settings = dict(zip(SCENE_KEYS, (steps, frames, max_side), strict=True))
+    settings = new_scene_settings(steps, frames, max_side, foliage)
     return _start_scene(upload, settings)[0], jobs_table()
 
 
@@ -2564,15 +2579,15 @@ def _create_from_drive(item_id: str | None, settings: dict) -> str:
     return msg
 
 
-def on_create_scene(source: str, files, drive_item, steps, frames, max_side):
+def on_create_scene(source: str, files, drive_item, steps, frames, max_side, foliage=False):
     """Create scene: from the upload or the picked Drive item, with the chosen settings.
 
     Outputs: status, jobs table, Drive table, Drive ids, Drive note.
     """
     if source != "drive":
-        msg, table = on_create(files, steps, frames, max_side)
+        msg, table = on_create(files, steps, frames, max_side, foliage)
         return msg, table, gr.skip(), gr.skip(), gr.skip()
-    settings = dict(zip(SCENE_KEYS, (steps, frames, max_side), strict=True))
+    settings = new_scene_settings(steps, frames, max_side, foliage)
     msg = _create_from_drive(drive_item, settings)
     return msg, jobs_table(), *drive_list()
 
@@ -2699,6 +2714,11 @@ def build() -> gr.Blocks:
                         )
                         for k in SCENE_KEYS
                     ]
+                sc_foliage = gr.Checkbox(
+                    value=scene_settings.SWITCHES["sharp_foliage"],
+                    label="Sharper foliage",
+                    info=FOLIAGE_INFO,
+                )
                 sc_estimate = gr.Markdown(
                     scene_estimate(None, *(sc_default[k] for k in SCENE_KEYS))
                 )
@@ -3106,7 +3126,9 @@ def build() -> gr.Blocks:
 
         # New scene
         sc_quick = {"queue": False, "show_progress": "hidden"}
-        src_in = [source, upload_ok, upload_photos, drive_item, drive_photos, *sc_settings]
+        src_in = [
+            source, upload_ok, upload_photos, drive_item, drive_photos, *sc_settings, sc_foliage,
+        ]  # fmt: skip
         src_out = [create, n_photos, sc_estimate]
         files.change(on_upload, files, [message, upload_ok, upload_photos]).then(
             on_source, src_in, src_out, **sc_quick
@@ -3118,15 +3140,24 @@ def build() -> gr.Blocks:
             on_source, src_in, src_out, **sc_quick
         )
         sc_preset.input(
-            on_scene_preset, [sc_preset, n_photos], [*sc_settings, sc_estimate], **sc_quick
+            on_scene_preset,
+            [sc_preset, n_photos, sc_foliage],
+            [*sc_settings, sc_estimate],
+            **sc_quick,
         )
         for slider in sc_settings:
             slider.input(
-                on_scene_slider, [n_photos, *sc_settings], [sc_preset, sc_estimate], **sc_quick
-            )
+                on_scene_slider, [n_photos, sc_foliage, *sc_settings], [sc_preset, sc_estimate],
+                **sc_quick,
+            )  # fmt: skip
+        sc_foliage.input(
+            lambda photos, *values: scene_estimate(photos, *values),
+            [n_photos, *sc_settings, sc_foliage], sc_estimate, **sc_quick,
+        )  # fmt: skip
         drive_out = [drive_table, drive_ids, drive_list_note]
         clicked(
-            create, "⏳ Starting…", on_create_scene, [source, files, drive_item, *sc_settings],
+            create, "⏳ Starting…", on_create_scene,
+            [source, files, drive_item, *sc_settings, sc_foliage],
             [create_status, table, *drive_out],
         )  # fmt: skip
         clicked(refresh, "⏳ Refreshing…", refresh_all, picker, [table, picker])
