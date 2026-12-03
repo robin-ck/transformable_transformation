@@ -14,7 +14,7 @@ def test_load_reads_file(tmp_path):
     info = build_info.load(f)
     assert info["version"] == __version__
     assert build_info.label(info) == (
-        f"Version {__version__} · branch main · commit abcdef1 · 2026-12-03 10:20"
+        f"Version {__version__} · branch main · commit abcdef1 · 2026-12-03 11:20 CET"
     )
 
 
@@ -30,3 +30,8 @@ def test_from_git_in_repo():
     if not info:
         pytest.skip("git not available")
     assert len(info["commit"]) == 40 and info["branch"]
+
+
+def test_label_uses_amsterdam_summer_time():
+    info = {"version": "1", "branch": "main", "commit": "abc", "date": "2026-07-01T10:00:00+00:00"}
+    assert build_info.label(info).endswith("2026-07-01 12:00 CEST")

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from splat_studio import __version__
 
 FILE = Path(__file__).resolve().parent.parent / "build_info.json"
 KEYS = ("version", "branch", "commit", "date")
+TZ = "Europe/Amsterdam"
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -55,5 +58,13 @@ def load(path: Path = FILE) -> dict:
 def label(info: dict) -> str:
     """One line for the Settings dialog."""
     commit = info["commit"][:7] if info["commit"] != "unknown" else "unknown"
-    date = info["date"].replace("T", " ")[:16]
+    date = _local(info["date"])
     return f"Version {info['version']} · branch {info['branch']} · commit {commit} · {date}"
+
+
+def _local(iso: str) -> str:
+    """ISO date as Amsterdam time (CET/CEST); the raw text if it does not parse."""
+    try:
+        return datetime.fromisoformat(iso).astimezone(ZoneInfo(TZ)).strftime("%Y-%m-%d %H:%M %Z")
+    except (ValueError, KeyError, OSError):
+        return iso.replace("T", " ")[:16]
