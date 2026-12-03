@@ -40,12 +40,27 @@ def classify_inputs(input_dir: Path) -> tuple[str, list[Path]]:
     )
 
 
+# gsplat's schedule is tuned for 30,000 steps: it grows Gaussians until step 15,000 and
+# resets opacities every 3,000. Cutting only --max_steps stopped Standard (7,000) while
+# the scene was still growing, 1,000 steps after a reset, which left fine detail such as
+# foliage soft and see-through. --steps_scaler shrinks the whole schedule instead.
+GSPLAT_STEPS = 30_000
+# AbsGS (gsplat's `absgrad`): grow where absolute gradients are high, so busy textures
+# like leaves and grass, whose gradients cancel out on average, get split into small
+# Gaussians. gsplat's docs pair it with this higher threshold (default 0.0002).
+ABSGS_GROW_GRAD2D = 0.0008
+
+
 def train_command(gsplat_dir: Path, data_dir: Path, result_dir: Path, steps: int) -> list[str]:
+    # +0.5 so gsplat's int(30,000 * scaler) gives exactly `steps`, not one fewer.
+    scaler = (steps + 0.5) / GSPLAT_STEPS
     return [
         "python", str(gsplat_dir / "examples" / "simple_trainer.py"), "default",
         "--data_dir", str(data_dir), "--result_dir", str(result_dir),
-        "--data_factor", "1", "--max_steps", str(steps),
-        "--save_steps", str(steps), "--ply_steps", str(steps), "--save_ply",
+        "--data_factor", "1", "--steps_scaler", repr(scaler),
+        "--max_steps", str(GSPLAT_STEPS), "--save_steps", str(GSPLAT_STEPS),
+        "--ply_steps", str(GSPLAT_STEPS), "--save_ply",
+        "--strategy.absgrad", "--strategy.grow_grad2d", str(ABSGS_GROW_GRAD2D),
         "--disable_viewer",
     ]  # fmt: skip
 

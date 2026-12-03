@@ -100,10 +100,11 @@ def test_scene_presets_are_valid_and_named() -> None:
 
 
 def test_scene_estimate_bounds_the_measured_runs() -> None:
-    # three Standard runs took 589, 629 and 866 s (the slowest about $0.31)
+    # three Standard runs took 589, 629 and 866 s (the slowest about $0.31), before the
+    # scaled schedule and AbsGS, which the estimate adds unmeasured margin for
     standard = scene_settings.estimate_seconds(None)
-    assert 866 <= standard < 950
-    assert 0.28 < scene_settings.estimate_usd(standard) < 0.34
+    assert 866 <= standard < 1200
+    assert 0.28 < scene_settings.estimate_usd(standard) < 0.45
     est = {n: scene_settings.estimate_seconds(p) for n, p in scene_settings.PRESETS.items()}
     assert est["Fast"] < est["Standard"] < est["High"]
 
@@ -258,7 +259,18 @@ def test_too_few_photos_fails_before_gpu_work(tmp_path: Path) -> None:
 
 def test_train_command_saves_ply(tmp_path: Path) -> None:
     cmd = pipeline.train_command(tmp_path, tmp_path / "d", tmp_path / "r", 500)
-    assert "--save_ply" in cmd and cmd[cmd.index("--max_steps") + 1] == "500"
+    assert "--save_ply" in cmd and cmd[cmd.index("--max_steps") + 1] == "30000"
+    assert "--strategy.absgrad" in cmd
+
+
+@pytest.mark.parametrize("steps", [1000, 3000, 7000, 7001, 15000, 29999, 30000])
+def test_train_command_scales_schedule_to_steps(tmp_path: Path, steps: int) -> None:
+    # gsplat runs int(max_steps * scaler) steps and saves at the last one
+    cmd = pipeline.train_command(tmp_path, tmp_path / "d", tmp_path / "r", steps)
+    scaler = float(cmd[cmd.index("--steps_scaler") + 1])
+    assert int(int(cmd[cmd.index("--max_steps") + 1]) * scaler) == steps
+    assert int(int(cmd[cmd.index("--ply_steps") + 1]) * scaler) == steps
+    assert int(15_000 * scaler) == steps // 2  # growth stops halfway, as at 30,000
 
 
 # --- modal client (mocked) ----------------------------------------------------
