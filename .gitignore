@@ -32,3 +32,6 @@ outputs/
 # Local Space data (UI dev without HF Hub)
 local_data/
 scene_cache/
+
+# Deploy-time build info (scripts/write_build_info.py)
+src/splat_studio/build_info.json

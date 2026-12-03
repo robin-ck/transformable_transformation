@@ -95,11 +95,12 @@ Run `modal deploy modal_app/app.py` from the same checkout first if `modal_app/a
 Deploy to a Hugging Face Space (Gradio SDK) by uploading `space/` as the Space root and the package next to it:
 
 ```bash
+python scripts/write_build_info.py
 hf upload <you>/splat-studio space/ . --repo-type space
 hf upload <you>/splat-studio src/splat_studio splat_studio --repo-type space
 ```
 
-Then add the four secrets (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `HF_TOKEN`, `SPLAT_STUDIO_DATASET`) in the Space settings (plus the two Drive secrets for the optional Drive inbox, below), and make sure `modal deploy modal_app/app.py` has been run.
+`write_build_info.py` records the version, branch, commit and commit date shown at the top of **Settings** (locally, git is read directly). Then add the four secrets (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `HF_TOKEN`, `SPLAT_STUDIO_DATASET`) in the Space settings (plus the two Drive secrets for the optional Drive inbox, below), and make sure `modal deploy modal_app/app.py` has been run.
 
 ### Drive inbox (optional)
 
