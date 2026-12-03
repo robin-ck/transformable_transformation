@@ -202,8 +202,8 @@ SCENE_SLIDERS = {  # label, slider step, hint
     "steps": (
         "Training steps",
         500,
-        "More steps give a sharper scene. About 5 s per 100 steps at 1,600 px, and "
-        "more in the second half of training, once the scene has grown.",
+        "More steps give a sharper scene. About 5 s per 100 steps at 1,600 px, "
+        "and more after 7,000 steps, as the scene keeps growing until 15,000.",
     ),
     "frames": (
         "Frames from the video",
