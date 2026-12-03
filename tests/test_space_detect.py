@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from splat_studio import models
+
 gr = pytest.importorskip("gradio")
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -31,7 +33,7 @@ def app(monkeypatch, tmp_path):
 
     setup = viewpoints.default_setup()
     vp = viewpoints.add_viewpoint(setup, "bridge", 1, {"c2w": [[1, 0, 0, 0]] * 4})
-    setup.editor = "flux-kontext"
+    setup.editors = ["flux-kontext"]
     monkeypatch.setattr(space_app, "_setup", lambda scene_id: setup)
     monkeypatch.setattr(space_app, "_local", lambda *parts: tmp_path.joinpath(*parts))
     monkeypatch.setattr(space_app.time, "sleep", lambda s: None)
@@ -58,7 +60,8 @@ def test_detect_objects_shows_the_labelled_render(app, monkeypatch):
     monkeypatch.setattr(space_app.PREVIEWS, "client", client)
     steps = list(space_app.on_detect_objects("s1", vp.id, " chairs, stool "))
     assert "Looking for **chairs, stool**" in steps[0][0]
-    status, image = steps[-1]
+    status, image, details = steps[-1]
+    assert details["open"] is True  # the image is under Details
     assert client.sent == [(f"viewpoints/s1/{vp.id}", "chairs, stool", "KontextRenderer")]
     assert "Detected: 2 × chair, 1 × stool" in status
     assert image["visible"] and image["label"] == "Detected: 2 × chair, 1 × stool"
@@ -71,12 +74,17 @@ def test_detect_objects_reports_failures_and_refuses_bad_input(app, monkeypatch)
            "tip": "Tip: try another word."}  # fmt: skip
     monkeypatch.setattr(space_app.PREVIEWS, "client", FakeClient({"status": "failed",
                                                                   "error": err}))  # fmt: skip
-    status, image = list(space_app.on_detect_objects("s1", vp.id, "boat"))[-1]
+    status, image, _ = list(space_app.on_detect_objects("s1", vp.id, "boat"))[-1]
     assert status.startswith("❌ Nothing matching") and image["visible"] is False
     with pytest.raises(gr.Error):
         list(space_app.on_detect_objects("s1", "nope", "chairs"))  # no saved view
     with pytest.raises(gr.Error):
         list(space_app.on_detect_objects("s1", vp.id, ""))  # nothing named
-    setup.editor = "sdxl-depth"
+    setup.editors = ["sdxl-depth"]
     with pytest.raises(gr.Error):
         list(space_app.on_detect_objects("s1", vp.id, "chairs"))
+    # A ticked instruction model is used even when the scene's default cannot mask.
+    client = FakeClient({"status": "done", "detections_jpeg": b"\xff\xd8jpg"})
+    monkeypatch.setattr(space_app.PREVIEWS, "client", client)
+    list(space_app.on_detect_objects("s1", vp.id, "chairs", ["sdxl-depth", "qwen-edit"]))
+    assert client.sent[-1][2] == models.EDITORS["qwen-edit"].modal_class

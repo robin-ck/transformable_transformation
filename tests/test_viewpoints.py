@@ -12,13 +12,45 @@ def cam(x: float = 0.0) -> dict:
             "fov_deg": 50.0, "aspect": 1.5}  # fmt: skip
 
 
-def test_new_scene_has_no_viewpoints_and_default_starters(tmp_path) -> None:
+def _default_starters() -> list[vps.Starter]:
+    text = "\n".join(f"{label}: {body}" for label, body in vps.DEFAULT_STARTERS)
+    return vps.parse_starters(text)
+
+
+def test_new_scene_has_no_viewpoints_and_the_default_future_settings(tmp_path) -> None:
     setup = vps.load_setup(LocalStore(tmp_path), "s1")
-    assert setup.viewpoints == [] and setup.editor == models.DEFAULT_EDITOR
-    assert [s.label for s in setup.starters] == [
-        "nature first", "flood safe", "recreation", "housing",
-    ]  # fmt: skip
-    assert setup.starter("flood-safe").text.startswith("a river landscape")
+    assert setup.viewpoints == [] and setup.starters == []
+    assert setup.editors == [models.DEFAULT_EDITOR] and setup.editor == models.DEFAULT_EDITOR
+    assert (setup.seed, setup.speed) == (0, vps.DEFAULT_SPEED)
+
+
+def test_old_setup_with_one_editor_and_starters_loads_and_keeps_them(tmp_path) -> None:
+    store = LocalStore(tmp_path)
+    store.write_json(vps.setup_path("s1"), {
+        "viewpoints": [], "editor": "flux-kontext", "instructions": {},
+        "starters": [{"id": "a", "label": "a", "text": "reeds"}],
+    })  # fmt: skip
+    setup = vps.load_setup(store, "s1")
+    assert setup.editors == ["flux-kontext"] and setup.starters[0].text == "reeds"
+    assert (setup.seed, setup.speed) == (0, vps.DEFAULT_SPEED)
+    vps.save_setup(store, "s1", setup)
+    raw = store.read_json(vps.setup_path("s1"))
+    assert raw["editor"] == "flux-kontext" and raw["starters"][0]["text"] == "reeds"
+
+
+def test_future_settings_are_checked_and_round_trip(tmp_path) -> None:
+    store, setup = LocalStore(tmp_path), vps.default_setup()
+    vps.set_future_settings(setup, ["qwen-edit", "sdxl-depth", "qwen-edit"], "7", "quality")
+    assert setup.editors == ["sdxl-depth", "qwen-edit"]  # registry order, no duplicates
+    vps.save_setup(store, "s1", setup)
+    back = vps.load_setup(store, "s1")
+    assert (back.editors, back.seed, back.speed) == (["sdxl-depth", "qwen-edit"], 7, "quality")
+    for keys, seed, speed in (([], 0, "fast"), (["nope"], 0, "fast"),
+                              (["sdxl-depth"], -1, "fast"), (["sdxl-depth"], "x", "fast"),
+                              (["sdxl-depth"], 0, "slow")):  # fmt: skip
+        with pytest.raises(vps.ViewpointError):
+            vps.set_future_settings(setup, keys, seed, speed)
+    assert setup.editors == ["sdxl-depth", "qwen-edit"]  # unchanged after a refusal
 
 
 def test_viewpoints_add_rename_reorder_remove_round_trip(tmp_path) -> None:
@@ -35,7 +67,8 @@ def test_viewpoints_add_rename_reorder_remove_round_trip(tmp_path) -> None:
     vps.save_setup(store, "s1", setup)
 
     raw = json.loads((tmp_path / "viewpoints/s1/setup.json").read_text())
-    assert set(raw) == {"viewpoints", "starters", "editor", "instructions"}
+    assert set(raw) == {"viewpoints", "starters", "editor", "editors", "seed", "speed",
+                        "instructions"}  # fmt: skip
     back = vps.load_setup(store, "s1")
     assert [v.name for v in back.ordered()] == ["bridge", "view 3", "east bank, low"]
     assert back.get(bridge.id).camera == cam(0) and back.get(bridge.id).target == [0, 0, 0]
@@ -67,7 +100,7 @@ def test_viewer_target_is_ahead_of_camera_without_stored_target() -> None:
 
 
 def test_starters_parse_keep_ids_and_reject_bad_lines() -> None:
-    old = vps.default_setup().starters
+    old = _default_starters()
     text = vps.starters_text(old).replace("new low-rise housing", "terraced houses")
     new = vps.parse_starters(text + "\n\n", old)
     assert [s.id for s in new] == [s.id for s in old]

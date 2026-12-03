@@ -10,13 +10,13 @@ import json
 from typing import Protocol
 
 # Tool sub-tabs of the Scene tab: id (used in elem_ids "tool-<id>") and label, in tab order.
+# Futures has its own top-level tab since redesign-futures-tab; a stored "futures" is dropped.
 TOOLS: dict[str, str] = {
     "history": "History",
     "objects": "Objects",
     "edit": "Edit scene",
     "refine": "Refine",
     "preview": "Preview",
-    "futures": "Futures",
 }
 PATH = "settings/space.json"
 

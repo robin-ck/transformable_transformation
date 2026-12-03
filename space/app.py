@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -831,27 +832,33 @@ window.addEventListener("message", (e) => {
                               tiltX: d.tiltX, tiltY: d.tiltY, t: Date.now()});
   box.dispatchEvent(new Event("input", {bubbles: true}));
 });
-// Futures gallery: a trash button on every tile but the first (the plain render). A click
-// asks first, then sends "<tile index>:<time>" to the hidden #futures-delete-bridge.
+// Trash buttons: on every futures tile but the first (the plain render), and on every
+// saved view in the Scene tab. A click asks first, then sends "<tile index>:<time>" to the
+// hidden bridge of that gallery.
 (() => {
-  const mark = (gallery) => {
+  const GALLERIES = [
+    {id: "futures-gallery", bridge: "futures-delete-bridge", first: 1, what: "future",
+     warn: "This cannot be undone."},
+    {id: "views-strip", bridge: "views-delete-bridge", first: 0, what: "saved view",
+     warn: "Its futures are kept."},
+  ];
+  const mark = (gallery, g) => {
     gallery.querySelectorAll(".gallery-item").forEach((item, i) => {
-      if (i === 0 || item.querySelector(".future-trash")) return;
+      if (i < g.first || item.querySelector(".future-trash")) return;
       const b = document.createElement("button");
       b.type = "button"; b.className = "future-trash";
       b.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff"'
         + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         + '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
-      b.title = "Delete this future"; b.setAttribute("aria-label", "Delete this future");
+      b.title = `Delete this ${g.what}`; b.setAttribute("aria-label", `Delete this ${g.what}`);
       b.addEventListener("click", (e) => {
         e.preventDefault(); e.stopPropagation();
         const items = [...gallery.querySelectorAll(".gallery-item")];
         const idx = items.indexOf(item);
         const label = item.querySelector(".caption-label");
-        const cap = label ? label.textContent.trim() : "this future";
-        if (idx < 1 || !confirm(`Delete the future "${cap}"? This cannot be undone.`)) return;
-        const box = document.querySelector(
-          "#futures-delete-bridge textarea, #futures-delete-bridge input");
+        const cap = label ? label.textContent.trim() : `this ${g.what}`;
+        if (idx < g.first || !confirm(`Delete the ${g.what} "${cap}"? ${g.warn}`)) return;
+        const box = document.querySelector(`#${g.bridge} textarea, #${g.bridge} input`);
         if (!box) return;
         box.value = idx + ":" + Date.now();
         box.dispatchEvent(new Event("input", {bubbles: true}));
@@ -860,8 +867,10 @@ window.addEventListener("message", (e) => {
     });
   };
   new MutationObserver(() => {
-    const g = document.getElementById("futures-gallery");
-    if (g) mark(g);
+    for (const g of GALLERIES) {
+      const el = document.getElementById(g.id);
+      if (el) mark(el, g);
+    }
   }).observe(document.documentElement, {childList: true, subtree: true});
 })();
 </script>"""
@@ -1493,17 +1502,22 @@ HIDE_FUTURE_JS = """(text) => {
   f.contentWindow.postMessage({type: "hide_image"}, "*");
 }"""
 
-# A gallery tile in the viewer: move to its view, then lay the future over it (`src`),
+# "Show in 3D" (redesign-futures-tab): move to the view, then lay the future over it (`src`),
 # or remove the overlay for the plain render. The input is JSON (`_viewer_overlay`).
 SHOW_FUTURE_JS = """(text) => {
-  const f = document.querySelector("iframe.splat-viewer");
-  if (!text || !f || !f.contentWindow) return;
-  try {
-    const d = JSON.parse(text), w = f.contentWindow;
-    w.postMessage({type: "set_camera", position: d.position, target: d.target}, "*");
-    w.postMessage(d.src ? {type: "show_image", src: d.src, caption: d.caption}
-                        : {type: "hide_image"}, "*");
-  } catch (err) { console.warn("show_future", err); }
+  if (!text) return;
+  const send = () => {
+    const f = document.querySelector("iframe.splat-viewer");
+    if (!f || !f.contentWindow) return;
+    try {
+      const d = JSON.parse(text), w = f.contentWindow;
+      w.postMessage({type: "set_camera", position: d.position, target: d.target}, "*");
+      w.postMessage(d.src ? {type: "show_image", src: d.src, caption: d.caption}
+                          : {type: "hide_image"}, "*");
+    } catch (err) { console.warn("show_future", err); }
+  };
+  // "Show in 3D" switches tabs and may reopen the viewer: send again once it is up.
+  send(); setTimeout(send, 800); setTimeout(send, 2500);
 }"""
 
 
@@ -1621,10 +1635,9 @@ RUNNING: dict[str, Job] = {}  # futures this Space started, polled every second
 WARM_EVERY_S = 4 * 60  # a warm-up call keeps a container up for WARM_S (5 min) after it
 _last_warm: dict[str, float] = {}  # Modal class -> last warm-up
 FUTURE_HINT = (
-    "Futures are restyled images made from saved views. Move the viewer to a spot you "
-    "want to change and click **Save current view**, or just type a prompt and click "
-    "**Make future**: the current view is then saved first. Click a future in the gallery "
-    "to see it in the viewer, laid over the 3D scene at its view."
+    "Futures are restyled images of saved views. Save views under the viewer in the "
+    "**Scene** tab, then tick the models, pick a view, say what changes and click "
+    "**Make future**."
 )
 
 
@@ -1632,8 +1645,7 @@ AREA_COLOUR = "#ff3b30"
 AREA_HINT = (
     "Paint where something new should go or what should change (a willow here, a wetland "
     "on this meadow). The editor edits a crop around the area and only the area changes. "
-    "Leave it empty to change the whole view; not together with 'Object to change'. "
-    "Instruction editors only."
+    "Leave it empty to change the whole view; not together with 'Object to change'."
 )
 
 
@@ -1794,10 +1806,6 @@ def _last_used(scene_id: str, setup: viewpoints.Setup) -> str | None:
     return ordered[0].id if ordered else None
 
 
-def _starter_choices(setup: viewpoints.Setup) -> list[str]:
-    return ["none", *(s.label for s in setup.starters)]
-
-
 INSTRUCTION_KEYS = ("preview_negative", *instructions.FUTURE_KEYS)  # Settings dialog order
 
 
@@ -1835,15 +1843,19 @@ def on_save_instructions(scene_id, *texts):
     )
 
 
-def on_sent_preview(scene_id, starter_label, prompt, object_query, area_png):
-    """What the editor will get for the current inputs (the "Sent to the editor" line)."""
+def on_sent_preview(scene_id, keys, prompt, object_query, area_png):
+    """What each ticked model will get for the current inputs (Details)."""
     if not scene_id:
         return ""
+    if not keys:
+        return "*Tick at least one model.*"
     setup = _setup(scene_id)
-    starter = next((s for s in setup.starters if s.label == starter_label), None)
     has_area = area_png is not None and bool(area.from_png(area_png).any())
-    return futures.sent_preview(starter, prompt, setup.editor, object_query, has_area,
-                                setup.instructions)  # fmt: skip
+    return "\n\n".join(
+        futures.sent_preview(None, prompt, key, object_query, has_area, setup.instructions)
+        for key in models.EDITORS
+        if key in keys
+    )
 
 
 def _editor_class(scene_id: str | None) -> str:
@@ -1868,34 +1880,54 @@ def _warm_up(class_name: str = "PreviewRenderer") -> None:
     threading.Thread(target=call, daemon=True).start()
 
 
-def on_futures_open(scene_id: str | None, vp_id: str | None):
-    """Fill the Futures sub-tab; the viewer keeps its camera.
+def _view_choice(scene_id: str, vp_id: str | None):
+    """Gallery, tile keys, "Before" image and intro for the selected view."""
+    vp = _setup(scene_id).get(vp_id)
+    items, keys, label = _gallery(scene_id, vp_id)
+    if vp is None:
+        return gr.update(value=items, label=label), keys, None, FUTURE_HINT
+    before = _view_render(scene_id, vp.id)
+    intro = f"Selected view: **{vp.name}** (v{vp.version})."
+    return gr.update(value=items, label=label), keys, str(before) if before else None, intro
 
-    Outputs: intro, strip, vp ids, selected vp, name, starter radio, starters text,
-    editor, gallery, tile keys, picked.
+
+def on_futures_open(scene_id: str | None, vp_id: str | None, models_for: str | None):
+    """Fill the Futures tab. The ticked models follow the scene's defaults when the scene
+    changed since the last fill, so ticks survive a trip to the Scene tab.
+
+    Outputs: intro, strip, vp ids, selected vp, models, models' scene, gallery, tile keys,
+    picked, before.
     """
-    _warm_up(_editor_class(scene_id))
     if not scene_id:
-        empty = [[], [], None, "", gr.update(choices=["none"], value="none"), "", gr.skip()]
-        return ["Pick a finished scene first.", *empty, gr.update(value=[]), [], []]
+        return ["Pick a finished scene in the **Scene** tab first.", [], [], None, gr.skip(),
+                None, gr.update(value=[]), [], [], None]  # fmt: skip
     setup = _setup(scene_id)
     if setup.get(vp_id) is None:
         vp_id = _last_used(scene_id, setup)
     strip, ids = _strip(scene_id)
-    items, keys, label = _gallery(scene_id, vp_id)
-    vp = setup.get(vp_id)
-    intro = FUTURE_HINT if not ids else (
-        f"Selected view: **{vp.name}** (v{vp.version}). Pick a view to move the viewer "
-        "there. **Make future** uses the selected view while the viewer is at it, and "
-        "saves the current view as a new one when you have moved away."
-    )  # fmt: skip
-    choices = _starter_choices(setup)
-    return [
-        intro, strip, ids, vp_id, vp.name if vp else "",
-        gr.update(choices=choices, value="none"),
-        viewpoints.starters_text(setup.starters), setup.editor,
-        gr.update(value=items, label=label), keys, [],
-    ]  # fmt: skip
+    gallery, keys, before, intro = _view_choice(scene_id, vp_id)
+    if not ids:
+        intro = ("This scene has no saved views yet. Move the viewer in the **Scene** tab "
+                 "and click **Save current view** under it.")  # fmt: skip
+    ticked = list(setup.editors) if models_for != scene_id else gr.skip()
+    for key in setup.editors if models_for != scene_id else ():
+        _warm_up(models.editor_spec(key).modal_class)
+    return [intro, strip, ids, vp_id, ticked, scene_id, gallery, keys, [], before]
+
+
+def on_models_change(keys):
+    """Show object, Detect and area only when an instruction model is ticked.
+    Outputs: object/area group, note about restyle models ticked with them."""
+    specs = [models.EDITORS[k] for k in keys or [] if k in models.EDITORS]
+    can = [s for s in specs if s.can_mask]
+    plain = [s.tag for s in specs if not s.can_mask]
+    note = gr.update(visible=False)
+    if can and plain:
+        note = gr.update(visible=True, value=(
+            f"*{', '.join(plain)} {'restyles' if len(plain) == 1 else 'restyle'} the whole "
+            "view: with an object or a painted area "
+            f"{'it is' if len(plain) == 1 else 'they are'} skipped.*"))  # fmt: skip
+    return gr.update(elem_classes=[] if can else ["limit-off"]), note
 
 
 def _viewer_camera(vp: viewpoints.Viewpoint) -> dict:
@@ -1904,28 +1936,44 @@ def _viewer_camera(vp: viewpoints.Viewpoint) -> dict:
 
 
 def on_pick_viewpoint(scene_id, number, ids, obj_job, placing, evt: gr.SelectData):
-    """A click on a saved view: select it, show its gallery and move the viewer there
+    """A click on a saved view under the viewer: select it and move the viewer there
     (reopening the viewer on the view's version if another version is shown).
 
-    Outputs: selected vp, name, intro, gallery, tile keys, picked, camera message, then
-    `SCENE_OUTPUTS`.
+    Outputs: selected vp, camera message, then `SCENE_OUTPUTS`.
     """
     i = evt.index if isinstance(evt.index, int) else evt.index[0]
     vp = _setup(scene_id).get(ids[i]) if scene_id and ids and 0 <= i < len(ids) else None
     if vp is None:
-        return [gr.skip()] * 17
-    items, keys, label = _gallery(scene_id, vp.id)
-    move = json.dumps(_viewer_camera(vp))
-    head = [vp.id, vp.name, f"Selected view: **{vp.name}** (v{vp.version}).",
-            gr.update(value=items, label=label), keys, []]  # fmt: skip
+        return [gr.skip()] * 12
+    return [vp.id, *_move_viewer(scene_id, number, vp, obj_job, placing)]
+
+
+def _move_viewer(scene_id, number, vp: viewpoints.Viewpoint, obj_job, placing) -> list:
+    """Camera message, then `SCENE_OUTPUTS`: move the viewer to `vp`, reopening it on the
+    view's version when another version is shown (the message is then empty)."""
     if vp.version == number:
-        return [*head, move, *[gr.skip()] * 10]
+        return [json.dumps(_viewer_camera(vp)), *[gr.skip()] * 10]
     out = list(scene_view(scene_id, vp.version, obj_job, placing))
     version = _version(scene_id, vp.version)
     cam = _viewer_camera(vp)
     out[2] = scene_html(STORE, version.path if version else None, camera=Camera(
         tuple(cam["position"]), tuple(cam["target"])))  # fmt: skip
-    return [*head, "", *out]
+    return ["", *out]
+
+
+def on_select_view(scene_id, ids, evt: gr.SelectData):
+    """A click on a saved view in the Futures tab: select it.
+
+    Outputs: selected vp, intro, gallery, tile keys, picked, before, after, details,
+    "Start from this", "Show in 3D", shown tile.
+    """
+    i = evt.index if isinstance(evt.index, int) else evt.index[0]
+    vp = _setup(scene_id).get(ids[i]) if scene_id and ids and 0 <= i < len(ids) else None
+    if vp is None:
+        return [gr.skip()] * 11
+    gallery, keys, before, intro = _view_choice(scene_id, vp.id)
+    off = gr.update(interactive=False)
+    return [vp.id, intro, gallery, keys, [], before, None, "", off, off, None]
 
 
 def _camera_and_target(camera_json: str | None) -> tuple[dict, list[float] | None]:
@@ -1957,61 +2005,56 @@ def _start_view_render(scene_id: str, vp: viewpoints.Viewpoint) -> dict | None:
     return {"call": call, "scene": scene_id, "vp": vp.id}
 
 
-def on_save_view(camera_json, scene_id, name, number):
+def on_save_view(camera_json, scene_id, number):
     """Save the viewer's camera as a viewpoint of the shown version and render it once.
 
-    Outputs: status, strip, vp ids, selected vp, name, intro, gallery, tile keys, pending
-    view render, timer.
+    Outputs: status, views strip, vp ids, selected vp, pending view render, timer.
     """
     if not scene_id or not number:
         raise gr.Error("Pick a finished scene first.")
     camera, target = _camera_and_target(camera_json)
     setup = _setup(scene_id)
+    if any(viewpoints.same_view(v.camera, camera) and v.version == number
+           for v in setup.viewpoints):  # fmt: skip
+        raise gr.Error("This view is saved already.")
     try:
-        vp = viewpoints.add_viewpoint(setup, name, number, camera, target)
+        vp = viewpoints.add_viewpoint(setup, None, number, camera, target)
     except viewpoints.ViewpointError as e:
         raise gr.Error(str(e)) from e
     _save_setup(scene_id, setup)
     pending = _start_view_render(scene_id, vp)
     strip, ids = _strip(scene_id)
-    items, keys, label = _gallery(scene_id, vp.id)
-    msg = f'Saved this view as **{vp.name}** (v{number}). ' + (
-        "Rendering it on the GPU for its thumbnail…" if pending else
+    msg = f"Saved as **{vp.name}** (v{number}). " + (
+        "Rendering it for its thumbnail…" if pending else
         "The GPU could not be reached; the view is rendered with its first future."
     )  # fmt: skip
-    return [
-        msg, strip, ids, vp.id, vp.name, f"Selected view: **{vp.name}** (v{number}).",
-        gr.update(value=items, label=label), keys, pending, gr.Timer(active=True),
-    ]  # fmt: skip
+    return [msg, strip, ids, vp.id, pending, gr.Timer(active=True)]
 
 
-def on_manage_viewpoint(action: str, scene_id, vp_id, name):
-    """Rename, move up/down or remove the selected viewpoint.
+def on_remove_view(text, last, scene_id, ids, vp_id):
+    """Trash button on a saved view ("<index>:<time>" from the page): drop it from the
+    list; its images and futures stay in the dataset.
 
-    Outputs: status, strip, vp ids, selected vp, name, gallery, tile keys.
+    Outputs: status, views strip, vp ids, selected vp, last request.
     """
-    if not scene_id:
-        raise gr.Error("Pick a finished scene first.")
+    try:
+        i = int(str(text).split(":", 1)[0])
+    except ValueError:
+        return [gr.skip()] * 5
+    if text == last:
+        return [gr.skip()] * 5
+    if not scene_id or not ids or not 0 <= i < len(ids):
+        raise gr.Error("This view is no longer in the list; pick the scene again.")
     setup = _setup(scene_id)
     try:
-        if action == "rename":
-            vp = viewpoints.rename_viewpoint(setup, vp_id, name)
-            msg = f"Renamed to **{vp.name}**."
-        elif action in ("up", "down"):
-            viewpoints.move_viewpoint(setup, vp_id, -1 if action == "up" else 1)
-            msg = "Moved."
-        else:
-            vp = viewpoints.remove_viewpoint(setup, vp_id)
-            vp_id = None
-            msg = f"Removed **{vp.name}** from the list; its futures are kept in the dataset."
+        vp = viewpoints.remove_viewpoint(setup, ids[i])
     except viewpoints.ViewpointError as e:
         raise gr.Error(str(e)) from e
     _save_setup(scene_id, setup)
     strip, ids = _strip(scene_id)
-    items, keys, label = _gallery(scene_id, vp_id)
-    vp = setup.get(vp_id)
-    return [msg, strip, ids, vp_id, vp.name if vp else "",
-            gr.update(value=items, label=label), keys]  # fmt: skip
+    keep = vp_id if vp_id != vp.id else None
+    return [f"Removed **{vp.name}**; its futures are kept in the dataset.", strip, ids, keep,
+            text]  # fmt: skip
 
 
 def _area_key(vp_id: str | None, parent_id: str | None) -> str | None:
@@ -2060,55 +2103,52 @@ def on_area_change(value, area_on):
 
 
 def on_make_future(
-    camera_json, scene_id, starter_label, prompt, object_query, seed, speed, vp_id, parent_id,
-    number, area_png=None, area_on=None, try_keys=None,
+    scene_id, prompt, object_query, vp_id, parent_id, area_png=None, area_on=None,
+    keys=None, new_seed=False,
 ):  # fmt: skip
-    """Start a future, or one per editor ticked in "Try editors" (add-futures-editors;
-    none ticked: the scene's editor). From the selected view while the viewer is at it (or from the
-    parent future's view when building on one); otherwise the current view is saved as
-    a new viewpoint first, in the same GPU job.
+    """Start one future per ticked model (same seed) from the selected view, or from the
+    parent future when building on one. Seed and speed come from the scene's settings;
+    `new_seed` ("Try another seed") picks a random seed instead.
 
-    Outputs: status, running future, selected vp, parent, parent note, strip, vp ids,
-    name, gallery, tile keys, timer.
+    Outputs: status, running future, selected vp, parent, parent note, gallery, tile keys,
+    timer.
     """
-    if not scene_id or not number:
+    if not scene_id:
         raise gr.Error("Pick a finished scene first.")
     setup = _setup(scene_id)
     parent = _future_job(parent_id)
-    note = ""
     if parent is not None:
         vp = setup.get(parent.params.get("viewpoint"))
         if vp is None:
             raise gr.Error("The view of that future was removed; pick another future.")
     else:
-        camera, target = _camera_and_target(camera_json)
         vp = setup.get(vp_id)
-        if vp is None or not viewpoints.same_view(vp.camera, camera):
-            vp = viewpoints.add_viewpoint(setup, None, number, camera, target)
-            _save_setup(scene_id, setup)
-            note = f" Saved the current view as **{vp.name}** (v{number})."
+        if vp is None:
+            raise gr.Error("Pick a saved view first (save one under the viewer in the Scene tab).")
     hard = area.from_png(area_png) if area_png else None
     if hard is not None and hard.any() and area_on != _area_key(vp.id, parent_id):
         raise gr.Error(
-            "The area was drawn on another image than this future starts from. Click the "
-            "saved view (or 'Start from this') again and redraw the area, or clear it."
+            "The area was drawn on another image than this future starts from. Click "
+            "'Load start image' and redraw the area, or clear it."
         )
-    starter = next((s for s in setup.starters if s.label == starter_label), None)
     drawn = hard is not None and bool(hard.any())
+    instruct = any(models.EDITORS[k].can_mask for k in keys or [] if k in models.EDITORS)
+    if not instruct:  # object and area are hidden: what is left in them does not count
+        object_query, drawn, hard = "", False, None
     limited = bool(" ".join((object_query or "").split())) or drawn
+    seed = random.randint(0, viewpoints.MAX_SEED) if new_seed else int(setup.seed or 0)
     try:
-        text = futures.compose_prompt(starter, prompt)
-        editors, skipped = (futures.try_editors(try_keys, limited) if try_keys
-                            else ([setup.editor], []))  # fmt: skip
+        text = futures.compose_prompt(None, prompt)
+        editors, skipped = futures.try_editors(keys, limited)
         all_params = [
             futures.future_params(
                 vp,
                 viewpoints.view_prefix(scene_id, vp.id),
-                starter,
+                None,
                 prompt,
                 parent,
                 key,
-                speed,
+                setup.speed,
                 object_query,
                 area_mask=hard,
                 texts=setup.instructions,
@@ -2117,64 +2157,62 @@ def on_make_future(
         ]
     except futures.FutureError as e:
         raise gr.Error(str(e)) from e
+    for key in editors:
+        _warm_up(models.editor_spec(key).modal_class)
     jobs = [
         PREVIEWS.create_preview(
             text,
             _version_path(scene_id, vp.version),
             vp.camera,
-            seed=int(seed or 0),
+            seed=seed,
             future=params,
             input_path=f"previews/{parent.job_id}/preview.png" if parent else None,
             area_png=area_png if params.get("area") else None,
         )  # fmt: skip
         for params in all_params
     ]
+    note = ""
     if skipped:
         note += f" Skipped {', '.join(skipped)}: they cannot limit changes to an object or area."
-    strip, ids = _strip(scene_id)
-    items, keys, label = _gallery(scene_id, vp.id)
-    gallery = gr.update(value=items, label=label)
+    gallery, keys_out, _, _ = _view_choice(scene_id, vp.id)
     started = [j for j in jobs if j.status != "failed"]
     failed = "".join(f" {(j.error or {}).get('message', '')}" for j in jobs if j.status == "failed")
     if not started:
-        return [f"❌ **Could not start.**{failed}{note}", None, vp.id,
-                parent_id, gr.skip(), strip, ids, vp.name, gallery, keys,
-                gr.Timer(active=False)]  # fmt: skip
+        return [f"❌ **Could not start.**{failed}{note}", None, vp.id, parent_id, gr.skip(),
+                gallery, keys_out, gr.Timer(active=False)]  # fmt: skip
     for job in started:
         RUNNING[job.job_id] = job
     built = f" on future `{parent.job_id}`" if parent else ""
     if failed:
-        note += f" Some editors could not start:{failed}"
-    if len(started) == 1:
-        job = started[0]
-        msg = f"⏳ Making a future of **{vp.name}**{built}: *{job.summary}* (job {job.job_id})."
-    else:
-        names = ", ".join(futures.editor_tag(j) for j in started)
-        msg = (f"⏳ Making {len(started)} futures of **{vp.name}**{built} with {names}, same "
-               "seed. Editors that were not warm start cold (1 to 3 min).")  # fmt: skip
-    return [
-        msg + note, ",".join(j.job_id for j in started), vp.id, None, "", strip, ids, vp.name,
-        gallery, keys, gr.Timer(active=True),
-    ]  # fmt: skip
+        note += f" Some models could not start:{failed}"
+    names = ", ".join(futures.editor_tag(j) for j in started)
+    what = "a future" if len(started) == 1 else f"{len(started)} futures"
+    msg = (f"⏳ Making {what} of **{vp.name}**{built} with {names}, seed {seed}. "
+           "Models that were not warm start cold (1 to 3 min).")  # fmt: skip
+    return [msg + note, ",".join(j.job_id for j in started), vp.id, None, "", gallery,
+            keys_out, gr.Timer(active=True)]  # fmt: skip
 
 
 DETECT_TIMEOUT_S = 240  # a cold Kontext container takes about 90 s to load
 
 
-def on_detect_objects(scene_id, vp_id, object_query):
-    """ "Detect objects": find the object in the selected view's plain render, without
-    making a future (add-detection-preview). Outputs: status, detected objects image."""
+def on_detect_objects(scene_id, vp_id, object_query, keys=None):
+    """ "Detect": find the object in the selected view's plain render with the first
+    ticked instruction model, without making a future (add-detection-preview).
+    Outputs: status, detected objects image, Details accordion."""
     if not scene_id:
         raise gr.Error("Pick a finished scene first.")
     setup = _setup(scene_id)
     vp = setup.get(vp_id)
     if vp is None:
         raise gr.Error("Pick a saved view first: detection runs on its plain render.")
+    editor = next((k for k in models.EDITORS if k in (keys or []) and models.EDITORS[k].can_mask),
+                  None)  # fmt: skip
     try:
-        query = futures.detect_query(setup.editor, object_query)
+        query = futures.detect_query(editor or setup.editor, object_query)
     except futures.FutureError as e:
         raise gr.Error(str(e)) from e
-    class_name = models.editor_spec(setup.editor).modal_class
+    class_name = models.editor_spec(editor or setup.editor).modal_class
     try:
         call = PREVIEWS.client.submit_detect(
             viewpoints.view_prefix(scene_id, vp.id), query, class_name
@@ -2182,7 +2220,7 @@ def on_detect_objects(scene_id, vp_id, object_query):
     except Exception as e:
         raise gr.Error(f"Could not start the detection: {e}") from e
     hidden = gr.update(value=None, visible=False)
-    yield f"⏳ Looking for **{query}** in the plain render of **{vp.name}**…", hidden
+    yield f"⏳ Looking for **{query}** in the plain render of **{vp.name}**…", hidden, gr.skip()
     start, result = time.time(), None
     while True:
         try:
@@ -2192,14 +2230,14 @@ def on_detect_objects(scene_id, vp_id, object_query):
         if state == "finished":
             break
         if time.time() - start > DETECT_TIMEOUT_S:
-            yield "❌ The detection took too long (no free GPU?). Try again.", hidden
+            yield "❌ The detection took too long (no free GPU?). Try again.", hidden, gr.skip()
             return
         time.sleep(0.5)
     result = result or {}
     if result.get("status") != "done" or not result.get("detections_jpeg"):
         err = result.get("error") or {}
         msg = f"{err.get('message', 'The detection failed.')} {err.get('tip', '')}".strip()
-        yield f"❌ {msg}", hidden
+        yield f"❌ {msg}", hidden, gr.skip()
         return
     # A new file name each time, so the browser does not show an earlier image.
     path = _local("detect", scene_id, f"{vp.id}-{int(time.time() * 1000)}.jpg")
@@ -2209,8 +2247,9 @@ def on_detect_objects(scene_id, vp_id, object_query):
     yield (
         f"🔎 {caption} in the plain render of **{vp.name}** ({time.time() - start:.0f} s). "
         "**Make future** from this view uses the same detector on the same image "
-        "(not when building on a future).",
+        "(not when building on a future). The image is under **Details**.",
         gr.update(value=str(path), visible=True, label=caption),
+        gr.update(open=True),
     )
 
 
@@ -2229,9 +2268,9 @@ def on_futures_tick(job_id, pending, scene_id, vp_id):
 
     Outputs: status, running future, pending view render, result, result details,
     "Start from this", gallery, tile keys, strip, timer, shown tile, changed area,
-    detections.
+    detections, views strip (Scene tab), "Show in 3D".
     """
-    out = [gr.skip()] * 13
+    out = [gr.skip()] * 15
     view_pending, running = bool(pending), bool(job_id)
     if pending:
         try:
@@ -2251,7 +2290,7 @@ def on_futures_tick(job_id, pending, scene_id, vp_id):
                 msg = (result.get("error") or {}).get("message", "")
                 gr.Warning(f"The view could not be rendered now; its first future will. {msg}")
             if pending["scene"] == scene_id:
-                out[8] = _strip(scene_id)[0]
+                out[8] = out[13] = _strip(scene_id)[0]
                 if pending["vp"] == vp_id:
                     items, keys, label = _gallery(scene_id, vp_id)
                     out[6], out[7] = gr.update(value=items, label=label), keys
@@ -2282,14 +2321,14 @@ def on_futures_tick(job_id, pending, scene_id, vp_id):
             lines.append(f"✅ {tag}: future ready {took} after the click.")
             out[3] = str(image) if image else None  # the last one finished is shown
             out[4] = futures.details_markdown(job, vp.name if vp else None)
-            out[5] = gr.update(interactive=True)
+            out[5] = out[14] = gr.update(interactive=True)
             out[10] = job.job_id  # "Start from this" builds on the image just shown
             out[11] = _changed_area(job, image)
             out[12] = _detections_image(job)
             if scene_id and vp:
                 items, keys, label = _gallery(scene_id, vp.id)
                 out[6], out[7] = gr.update(value=items, label=label), keys
-                out[8] = _strip(scene_id)[0]  # a new view's render now exists
+                out[8] = out[13] = _strip(scene_id)[0]  # a new view's render now exists
         else:
             waiting.append(job.job_id)
             label = "⏳ Waiting for a GPU" if job.status == "queued" else "⚙️ Restyling"
@@ -2332,18 +2371,17 @@ def _viewer_overlay(scene_id: str, vp_id: str, key: str, image: Path | None) -> 
 
 
 def on_pick_tile(scene_id, vp_id, keys, picked, evt: gr.SelectData):
-    """A click on a gallery tile: show it large and in the viewer, and keep it as one of
-    the two to compare.
+    """A click on a gallery tile: show it as "After" and keep it as one of the two to
+    compare.
 
-    Outputs: result, result details, "Start from this", shown tile, picked, compare note,
-    viewer message, changed area, detections.
+    Outputs: result, result details, "Start from this", "Show in 3D", shown tile, picked,
+    compare note, changed area, detections.
     """
     i = evt.index if isinstance(evt.index, int) else evt.index[0]
     if not keys or not 0 <= i < len(keys):
         return [gr.skip()] * 9
     key = keys[i]
     image, details = _tile_image(scene_id, vp_id, key)
-    overlay = _viewer_overlay(scene_id, vp_id, key, image)
     picked = [k for k in (picked or []) if k != key][-1:] + [key]
     names = ["plain render" if k == "render" else f"`{k}`" for k in picked]
     note = "Picked to compare: " + " and ".join(names)
@@ -2351,8 +2389,24 @@ def on_pick_tile(scene_id, vp_id, keys, picked, evt: gr.SelectData):
         note += " (pick one more)"
     job = _future_job(key) if key != "render" else None
     return [str(image) if image else None, details,
-            gr.update(interactive=key != "render"), key, picked, note, overlay,
-            _changed_area(job, image), _detections_image(job)]  # fmt: skip
+            gr.update(interactive=key != "render"), gr.update(interactive=True), key, picked,
+            note, _changed_area(job, image), _detections_image(job)]  # fmt: skip
+
+
+def on_show_in_3d(scene_id, number, vp_id, shown, obj_job, placing):
+    """ "Show in 3D": switch to the Scene tab, move the viewer to the view and lay the
+    shown future over it. Outputs: top tabs, viewer message, camera message, then
+    `SCENE_OUTPUTS`."""
+    vp = _setup(scene_id).get(vp_id) if scene_id else None
+    if vp is None:
+        raise gr.Error("Pick a saved view first.")
+    image = None
+    if shown and shown != "render":
+        job = _future_job(shown)
+        image = _future_image(job) if job is not None else None
+    overlay = _viewer_overlay(scene_id, vp_id, shown or "render", image)
+    move = _move_viewer(scene_id, number, vp, obj_job, placing)
+    return [gr.Tabs(selected="scene"), overlay, "", *move[1:]]
 
 
 _DELETE_LOCK = threading.Lock()
@@ -2430,26 +2484,31 @@ def on_compare(scene_id, vp_id, picked):
     return out
 
 
-def on_save_future_settings(scene_id, text, editor):
-    """Save the scene's starter directions and editor (the editor instructions are in the
-    Settings dialog). Outputs: status, starter radio."""
+def on_future_settings(scene_id: str | None):
+    """The scene's futures defaults for the Settings dialog.
+    Outputs: models, seed, speed, note."""
+    if not scene_id:
+        return [gr.skip()] * 3 + ["Pick a finished scene to change them."]
+    setup = _setup(scene_id)
+    return [list(setup.editors), setup.seed, setup.speed, f"For scene **{scene_id}**."]
+
+
+def on_save_future_settings(scene_id, keys, seed, speed):
+    """Save the scene's default models, seed and speed. Outputs: status, the Futures
+    tab's ticked models."""
     if not scene_id:
         raise gr.Error("Pick a finished scene first.")
     setup = _setup(scene_id)
     try:
-        setup.starters = viewpoints.parse_starters(text, setup.starters)
-        viewpoints.set_editor(setup, editor)
+        viewpoints.set_future_settings(setup, keys, seed, speed)
     except viewpoints.ViewpointError as e:
         raise gr.Error(str(e)) from e
     _save_setup(scene_id, setup)
-    _warm_up(_editor_class(scene_id))
-    n = len(setup.starters)
-    msg = (
-        f"Saved {n} starter direction{'s' if n != 1 else ''}; editor "
-        f"{models.editor_spec(setup.editor).name}. Earlier futures keep what they were "
-        "made with."
-    )
-    return msg, gr.update(choices=_starter_choices(setup), value="none")
+    for key in setup.editors:
+        _warm_up(models.editor_spec(key).modal_class)
+    names = ", ".join(models.EDITORS[k].tag for k in setup.editors)
+    return (f"Saved for scene **{scene_id}**: {names}; seed {setup.seed}; {setup.speed}. "
+            "Earlier futures keep what they were made with."), list(setup.editors)  # fmt: skip
 
 
 def on_download(job_id: str | None, number: int | None, kind: str):
@@ -2619,21 +2678,24 @@ button { transition: transform 60ms ease, filter 60ms ease; }
 button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.9); }
 button:disabled { cursor: progress !important; }
 #placement-bridge, #camera-bridge, #futures-camera-bridge,
-#futures-overlay-bridge, #futures-delete-bridge,
+#futures-overlay-bridge, #futures-delete-bridge, #views-delete-bridge,
 #tool-options-bridge, #up-bridge { display: none !important; }
 #instruction-settings { display: none !important; }
 .api-docs #instruction-settings { display: flex !important; padding: var(--size-4, 16px); }
-#futures-gallery .gallery-item { position: relative; }
-#futures-gallery .future-trash { position: absolute; top: 8px; right: 8px; z-index: 5;
+#futures-gallery .gallery-item, #views-strip .gallery-item { position: relative; }
+#futures-gallery .future-trash, #views-strip .future-trash {
+  position: absolute; top: 8px; right: 8px; z-index: 5;
   width: 30px; height: 30px; padding: 0; border-radius: 6px; display: flex;
   align-items: center; justify-content: center; background: rgba(20,24,32,.85);
   border: 1px solid #6b7385; cursor: pointer; }
-#futures-gallery .future-trash:hover { opacity: 1; background: #b42318; }
+#views-strip .future-trash { top: 4px; right: 4px; width: 24px; height: 24px; }
+#futures-gallery .future-trash:hover, #views-strip .future-trash:hover {
+  opacity: 1; background: #b42318; }
 #history-table td, #history-table th { font-size: 13px; }
 #history-table tbody tr, #objects-table tbody tr, #edits-table tbody tr,
 #previews-table tbody tr, #drive-table tbody tr { cursor: pointer; }
 #objects-table td:last-child, #edits-table td:last-child { font-weight: 600; white-space: nowrap; }
-.tool-off { display: none !important; }
+.tool-off, .limit-off { display: none !important; }
 #scene-tool-options label { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
 #scene-tool-options input[type="checkbox"] { appearance: auto !important; width: 16px;
   height: 16px; margin: 0; accent-color: var(--color-accent, #f97316); }
@@ -2658,9 +2720,31 @@ def build() -> gr.Blocks:
         # Prompt instructions of the selected scene. Hidden here; the page script shows them
         # in Gradio's Settings dialog (TOOLS_HEAD).
         with gr.Column(elem_id="instruction-settings"):
+            gr.Markdown("## Futures\nDefaults of the Futures tab for the selected scene.")
+            st_note = gr.Markdown("Pick a finished scene to change them.")
+            st_models = gr.CheckboxGroup(
+                [(e.name, k) for k, e in models.EDITORS.items()],
+                value=[models.DEFAULT_EDITOR], label="Models ticked by default",
+                info="SDXL models restyle the whole view. Instruction models "
+                f"({futures.instruct_names()}) follow instructions (\"remove the chairs\") "
+                "and keep the rest; only they can change just an object or a painted area.",
+            )  # fmt: skip
+            with gr.Row():
+                st_seed = gr.Number(
+                    label="Seed", value=0, precision=0, minimum=0,
+                    maximum=viewpoints.MAX_SEED,
+                    info="Same seed, same prompt: the same future. 'Try another seed' in "
+                    "the tab picks a new one without changing this.",
+                )  # fmt: skip
+                st_speed = gr.Radio(
+                    [("Fast", "fast"), ("Quality", "quality")], value=futures.DEFAULT_SPEED,
+                    label="Speed", info="Fast: fewer steps, about a third quicker.",
+                )  # fmt: skip
+            st_save = gr.Button("Save futures settings", variant="primary")
+            st_status = gr.Markdown()
             gr.Markdown(
                 "## Prompt instructions\nFixed text the Space adds to your prompt before the "
-                "editor gets it. Change or empty any of them; the line above **Make future** "
+                "editor gets it. Change or empty any of them; **Details** in the Futures tab "
                 "shows exactly what will be sent."
             )  # fmt: skip
             in_note = gr.Markdown("Pick a finished scene to edit its instructions.")
@@ -2785,6 +2869,17 @@ def build() -> gr.Blocks:
                     with gr.Column(scale=3):
                         viewer = gr.HTML(scene_html(STORE, None))
                         shown = gr.Markdown()
+                        # Saved views (redesign-futures-tab): made here, used in Futures.
+                        with gr.Group():
+                            vw_strip = gr.Gallery(
+                                label="Saved views (click: go there; use them in Futures)",
+                                columns=8, height=140, object_fit="cover",
+                                allow_preview=False, elem_id="views-strip",
+                            )  # fmt: skip
+                            with gr.Row(equal_height=True):
+                                vw_save = gr.Button("Save current view", size="sm", scale=0,
+                                                    min_width=160)  # fmt: skip
+                                vw_status = gr.Markdown()
                         with gr.Row():
                             get_ply = gr.Button("Download .ply")
                             get_splat = gr.Button("Download .splat (compressed)")
@@ -2951,176 +3046,135 @@ def build() -> gr.Blocks:
                                     label="Earlier previews of this scene (click one to show it)",
                                 )  # fmt: skip
                                 pv_ids = gr.State([])
-                            with gr.Tab("Futures", elem_id="tool-futures") as fu_tab:
-                                fu_intro = gr.Markdown(FUTURE_HINT)
-                                fu_strip = gr.Gallery(
-                                    label="Saved views (click one to go there)",
-                                    columns=4, height=200, object_fit="cover",
-                                    allow_preview=False, elem_id="futures-views",
-                                )  # fmt: skip
-                                with gr.Row(equal_height=True):
-                                    fu_name = gr.Textbox(
-                                        label="View name", max_lines=1,
-                                        max_length=viewpoints.MAX_NAME,
-                                        placeholder="bridge, east bank, bird's-eye…", scale=3,
-                                    )  # fmt: skip
-                                    fu_save = gr.Button("Save current view", scale=2)
-                                with gr.Accordion("Change the selected view", open=False):
-                                    with gr.Row():
-                                        fu_rename = gr.Button("Rename (to the name above)")
-                                        fu_up = gr.Button("Move up", min_width=80)
-                                        fu_down = gr.Button("Move down", min_width=80)
-                                        fu_remove = gr.Button("Remove", variant="stop")
-                                fu_starter = gr.Radio(
-                                    ["none"], value="none", label="Starter direction",
-                                    info="Its text goes before yours.",
-                                )  # fmt: skip
-                                fu_prompt = gr.Textbox(
-                                    label="What changes (English)",
-                                    placeholder="wide reed beds and a wooden footbridge",
-                                    max_length=futures.MAX_PROMPT, lines=2,
-                                )  # fmt: skip
-                                with gr.Row(equal_height=True):
-                                    fu_object = gr.Textbox(
-                                        label="Object to change (optional)", max_lines=1,
-                                        max_length=masking.MAX_QUERY, placeholder="chairs",
-                                        info="Only that object changes; the rest of the view "
-                                        "stays exactly as it is. Instruction editors "
-                                        f"only ({futures.instruct_names()}).",
-                                        scale=3,
-                                    )  # fmt: skip
-                                    fu_detect = gr.Button(
-                                        "Detect objects", scale=1, min_width=120
-                                    )  # fmt: skip
-                                with gr.Accordion(
-                                    "Area to change (optional): paint where the change goes",
-                                    open=False,
-                                ) as fu_area_box:
-                                    fu_area = gr.ImageEditor(
-                                        label="Paint over the area; only it changes",
-                                        type="numpy", image_mode="RGBA", sources=(),
-                                        transforms=(), layers=False, height=360,
-                                        brush=gr.Brush(default_size=80, colors=[AREA_COLOUR],
-                                                       color_mode="fixed"),
-                                        eraser=gr.Eraser(default_size=80),
-                                        show_download_button=False,
-                                    )  # fmt: skip
-                                    with gr.Row(equal_height=True):
-                                        fu_area_note = gr.Markdown(AREA_HINT)
-                                        fu_area_load = gr.Button(
-                                            "Load start image (clears the area)", scale=0,
-                                            min_width=160,
-                                        )  # fmt: skip
-                                with gr.Group(visible=False) as fu_parent_group:
-                                    fu_parent_note = gr.Markdown()
-                                    fu_parent_clear = gr.Button("Start fresh instead", size="sm")
-                                with gr.Row():
-                                    fu_seed = gr.Number(label="Seed", value=0, precision=0)
-                                    fu_speed = gr.Radio(
-                                        [("Fast", "fast"), ("Quality", "quality")],
-                                        value=futures.DEFAULT_SPEED, label="Speed",
-                                        info="Fast: fewer steps, about a third quicker.",
-                                    )  # fmt: skip
-                                    fu_make = gr.Button("Make future", variant="primary")
-                                fu_try = gr.CheckboxGroup(
-                                    [(e.tag, k) for k, e in models.EDITORS.items()],
-                                    label="Try editors (optional)",
-                                    info="Tick several to make one future with each, same "
-                                    "seed, in parallel. None ticked: the scene's editor "
-                                    "(Settings). Editors not warmed up start cold.",
-                                )  # fmt: skip
-                                fu_sent = gr.Markdown()
-                                fu_status = gr.Markdown()
-                                fu_result = gr.Image(
-                                    label="Future (download with the arrow)",
-                                    interactive=False, format="jpeg", height=360,
-                                )  # fmt: skip
-                                with gr.Row(equal_height=True):
-                                    fu_changed = gr.Image(
-                                        label="Changed area (the dimmed part is unchanged)",
-                                        interactive=False, format="jpeg", height=240,
-                                        visible=False, min_width=120,
-                                    )  # fmt: skip
-                                    fu_detected = gr.Image(
-                                        label="Detected objects", interactive=False,
-                                        format="jpeg", height=240, visible=False,
-                                        min_width=120,
-                                    )  # fmt: skip
-                                fu_details = gr.Markdown()
-                                fu_from = gr.Button("Start from this", interactive=False)
-                                fu_gallery = gr.Gallery(
-                                    label="Futures (pick a saved view)", columns=3,
-                                    height=320, object_fit="cover", allow_preview=False,
-                                    elem_id="futures-gallery",
-                                )  # fmt: skip
-                                with gr.Row(equal_height=True):
-                                    fu_pick_note = gr.Markdown()
-                                    fu_compare = gr.Button("Compare", scale=0, min_width=120)
-                                with gr.Row(visible=False, equal_height=False) as fu_cmp:
-                                    with gr.Column(min_width=120):
-                                        fu_cmp_a = gr.Image(
-                                            interactive=False, height=300, show_label=False
-                                        )
-                                        fu_cmp_a_md = gr.Markdown()
-                                        fu_cmp_a_det = gr.Image(
-                                            interactive=False, height=160, visible=False
-                                        )
-                                    with gr.Column(min_width=120):
-                                        fu_cmp_b = gr.Image(
-                                            interactive=False, height=300, show_label=False
-                                        )
-                                        fu_cmp_b_md = gr.Markdown()
-                                        fu_cmp_b_det = gr.Image(
-                                            interactive=False, height=160, visible=False
-                                        )
-                                with gr.Accordion("Settings: starters and editor", open=False):
-                                    fu_starters = gr.Textbox(
-                                        label="Starter directions (one per line, "
-                                        '"label: prompt text")', lines=6,
-                                    )  # fmt: skip
-                                    fu_editor = gr.Dropdown(
-                                        [(e.name, k) for k, e in models.EDITORS.items()],
-                                        value=models.DEFAULT_EDITOR, label="Editor",
-                                        info="SDXL editors restyle the whole view. "
-                                        "Instruction editors (Kontext, Qwen, klein, Step1X) "
-                                        'follow instructions ("remove the chairs", "make the '
-                                        'chairs red") and keep the rest; larger GPUs.',
-                                    )  # fmt: skip
-                                    gr.Markdown(
-                                        "The editor instructions (fixed text added to your "
-                                        "prompt) are in the **Settings** dialog at the "
-                                        "bottom of the page."
-                                    )  # fmt: skip
-                                    fu_settings_save = gr.Button("Save settings")
-                                fu_vp, fu_vp_ids, fu_job = (
-                                    gr.State(None),
-                                    gr.State([]),
-                                    gr.State(None),
-                                )
-                                fu_pending, fu_parent = gr.State(None), gr.State(None)
-                                # The painted area as a 1-bit PNG, and the start image
-                                # it was drawn on ("view:<id>" or "future:<job id>").
-                                fu_area_png, fu_area_on = gr.State(None), gr.State(None)
-                                fu_keys, fu_picked = gr.State([]), gr.State([])
-                                fu_shown = gr.State(None)
-                                fu_timer = gr.Timer(1, active=False)
-                                fu_move = gr.Textbox(
-                                    elem_id="futures-camera-bridge", show_label=False,
-                                    container=False,
-                                )  # fmt: skip
-                                fu_overlay = gr.Textbox(
-                                    elem_id="futures-overlay-bridge", show_label=False,
-                                    container=False,
-                                )  # fmt: skip
-                                fu_deleted = gr.State(None)
-                                fu_delete = gr.Textbox(
-                                    elem_id="futures-delete-bridge", show_label=False,
-                                    container=False,
-                                )  # fmt: skip
                 # Hidden helpers for the iframe messages (kept in the DOM, hidden by CSS).
                 bridge = gr.Textbox(elem_id="placement-bridge", show_label=False, container=False)
                 camera_json = gr.Textbox(elem_id="camera-bridge", show_label=False, container=False)
                 up_bridge = gr.Textbox(elem_id="up-bridge", show_label=False, container=False)
+
+            # --- Futures (redesign-futures-tab): models first, then a saved view ----------
+            with gr.Tab("Futures", id="futures") as fu_tab:
+                fu_intro = gr.Markdown(FUTURE_HINT)
+                fu_models = gr.CheckboxGroup(
+                    [(e.tag, k) for k, e in models.EDITORS.items()],
+                    value=[models.DEFAULT_EDITOR], label="Models",
+                    info="One future per ticked model, same seed, in parallel. Default "
+                    "models, seed and speed are in the Settings dialog (bottom of the page).",
+                )  # fmt: skip
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=2, min_width=320):
+                        fu_strip = gr.Gallery(
+                            label="Saved views (pick one; save new ones in the Scene tab)",
+                            columns=4, height=200, object_fit="cover",
+                            allow_preview=False, elem_id="futures-views",
+                        )  # fmt: skip
+                        fu_prompt = gr.Textbox(
+                            label="What changes (English)",
+                            placeholder="wide reed beds and a wooden footbridge",
+                            max_length=futures.MAX_PROMPT, lines=2,
+                        )  # fmt: skip
+                        # Hidden by a CSS class, not `visible`: the area painter must stay
+                        # mounted, or Gradio's ImageEditor fails when it reappears.
+                        with gr.Group(elem_classes=["limit-off"]) as fu_limit_group:
+                            fu_mix_note = gr.Markdown(visible=False)
+                            with gr.Row(equal_height=True):
+                                fu_object = gr.Textbox(
+                                    label="Object to change (optional)", max_lines=1,
+                                    max_length=masking.MAX_QUERY, placeholder="chairs",
+                                    info="Only that object changes; the rest stays exactly "
+                                    "as it is.", scale=3,
+                                )  # fmt: skip
+                                fu_detect = gr.Button("Detect", scale=1, min_width=100)
+                            with gr.Accordion(
+                                "Paint area (optional): only the painted part changes",
+                                open=False,
+                            ) as fu_area_box:
+                                fu_area = gr.ImageEditor(
+                                    label="Paint over the area; only it changes",
+                                    type="numpy", image_mode="RGBA", sources=(),
+                                    transforms=(), layers=False, height=360,
+                                    brush=gr.Brush(default_size=80, colors=[AREA_COLOUR],
+                                                   color_mode="fixed"),
+                                    eraser=gr.Eraser(default_size=80),
+                                    show_download_button=False,
+                                )  # fmt: skip
+                                with gr.Row(equal_height=True):
+                                    fu_area_note = gr.Markdown(AREA_HINT)
+                                    fu_area_load = gr.Button(
+                                        "Load start image (clears the area)", scale=0,
+                                        min_width=160,
+                                    )  # fmt: skip
+                        with gr.Group(visible=False) as fu_parent_group:
+                            fu_parent_note = gr.Markdown()
+                            fu_parent_clear = gr.Button("Start fresh instead", size="sm")
+                        with gr.Row():
+                            fu_make = gr.Button("Make future", variant="primary")
+                            fu_reseed = gr.Button("Try another seed")
+                        fu_status = gr.Markdown()
+                    with gr.Column(scale=3, min_width=320):
+                        with gr.Row(equal_height=True):
+                            fu_before = gr.Image(
+                                label="Before (plain render)", interactive=False,
+                                format="jpeg", height=360, min_width=160,
+                            )  # fmt: skip
+                            fu_result = gr.Image(
+                                label="After (download with the arrow)", interactive=False,
+                                format="jpeg", height=360, min_width=160,
+                            )  # fmt: skip
+                        with gr.Row():
+                            fu_show3d = gr.Button("Show in 3D", interactive=False)
+                            fu_from = gr.Button("Start from this", interactive=False)
+                        with gr.Accordion("Details", open=False) as fu_details_box:
+                            fu_sent = gr.Markdown()
+                            fu_details = gr.Markdown()
+                            with gr.Row(equal_height=True):
+                                fu_changed = gr.Image(
+                                    label="Changed area (the dimmed part is unchanged)",
+                                    interactive=False, format="jpeg", height=240,
+                                    visible=False, min_width=120,
+                                )  # fmt: skip
+                                fu_detected = gr.Image(
+                                    label="Detected objects", interactive=False,
+                                    format="jpeg", height=240, visible=False, min_width=120,
+                                )  # fmt: skip
+                        fu_gallery = gr.Gallery(
+                            label="Futures (pick a saved view)", columns=4, height=320,
+                            object_fit="cover", allow_preview=False,
+                            elem_id="futures-gallery",
+                        )  # fmt: skip
+                        with gr.Row(equal_height=True):
+                            fu_pick_note = gr.Markdown()
+                            fu_compare = gr.Button("Compare", scale=0, min_width=120)
+                with gr.Row(visible=False, equal_height=False) as fu_cmp:
+                    with gr.Column(min_width=120):
+                        fu_cmp_a = gr.Image(interactive=False, height=420, show_label=False)
+                        fu_cmp_a_md = gr.Markdown()
+                        fu_cmp_a_det = gr.Image(interactive=False, height=160, visible=False)
+                    with gr.Column(min_width=120):
+                        fu_cmp_b = gr.Image(interactive=False, height=420, show_label=False)
+                        fu_cmp_b_md = gr.Markdown()
+                        fu_cmp_b_det = gr.Image(interactive=False, height=160, visible=False)
+                fu_vp, fu_vp_ids, fu_job = gr.State(None), gr.State([]), gr.State(None)
+                fu_pending, fu_parent = gr.State(None), gr.State(None)
+                fu_models_for = gr.State(None)  # scene whose default models are ticked
+                # The painted area as a 1-bit PNG, and the start image it was drawn on
+                # ("view:<id>" or "future:<job id>").
+                fu_area_png, fu_area_on = gr.State(None), gr.State(None)
+                fu_keys, fu_picked = gr.State([]), gr.State([])
+                fu_shown = gr.State(None)
+                fu_timer = gr.Timer(1, active=False)
+                fu_move = gr.Textbox(
+                    elem_id="futures-camera-bridge", show_label=False, container=False
+                )
+                fu_overlay = gr.Textbox(
+                    elem_id="futures-overlay-bridge", show_label=False, container=False
+                )
+                fu_deleted, vw_deleted = gr.State(None), gr.State(None)
+                fu_delete = gr.Textbox(
+                    elem_id="futures-delete-bridge", show_label=False, container=False
+                )
+                vw_delete = gr.Textbox(
+                    elem_id="views-delete-bridge", show_label=False, container=False
+                )
 
         sliders = [px, py, pz, pturn, psize, ptilt_x, ptilt_y]  # order of Placement's fields
         end = [place_group, placing, obj_job, moving]
@@ -3190,9 +3244,11 @@ def build() -> gr.Blocks:
         tools_json.input(
             on_save_tool_options, tools_json, None, queue=False, show_progress="hidden"
         )
+        # The saved views under the viewer follow the scene the page opens on.
+        views_load = (lambda j: _strip(j), picker, [vw_strip, fu_vp_ids])
         demo.load(on_load, [obj_job, placing], [tabs, table, picker, seen, *scene_outputs]).then(
             *pv_list
-        ).then(*log).then(*lib).then(*details)
+        ).then(*log).then(*lib).then(*details).then(*views_load)
         gr.Timer(10).tick(on_tick, [picker, seen], [table, picker, seen])
         open_scene = (on_pick_scene, [picker, obj_job, placing], scene_outputs)
         picker.input(*open_scene).then(*pv_list).then(*log).then(*lib).then(*details)
@@ -3356,59 +3412,71 @@ def build() -> gr.Blocks:
             [pv_status, preview_job, preview_col, preview_img, render_img],
         )
 
-        # Futures (add-viewpoint-futures)
+        # Saved views under the viewer (redesign-futures-tab)
+        vw_strip_out = [vw_strip, fu_vp_ids]
+        views = (lambda j: _strip(j), picker, vw_strip_out)
+        picker.input(*views)
+        vw_strip.select(
+            on_pick_viewpoint, [picker, version, fu_vp_ids, obj_job, placing],
+            [fu_vp, fu_move, *scene_outputs],
+        ).then(None, fu_move, None, js=SET_CAMERA_JS)  # fmt: skip
+        clicked(
+            vw_save, "⏳ Saving…", on_save_view, [camera_json, picker, version],
+            [vw_status, *vw_strip_out, fu_vp, fu_pending, fu_timer], js=GET_CAMERA_JS,
+        )  # fmt: skip
+        vw_delete.input(
+            on_remove_view, [vw_delete, vw_deleted, picker, fu_vp_ids, fu_vp],
+            [vw_status, *vw_strip_out, fu_vp, vw_deleted],
+        )  # fmt: skip
+
+        # Futures tab (redesign-futures-tab)
         fu_open = (
-            on_futures_open, [picker, fu_vp],
-            [fu_intro, fu_strip, fu_vp_ids, fu_vp, fu_name, fu_starter, fu_starters, fu_editor,
-             fu_gallery, fu_keys, fu_picked],
+            on_futures_open, [picker, fu_vp, fu_models_for],
+            [fu_intro, fu_strip, fu_vp_ids, fu_vp, fu_models, fu_models_for, fu_gallery,
+             fu_keys, fu_picked, fu_before],
         )  # fmt: skip
         area_load = (
             on_area_load, [picker, fu_vp, fu_parent],
             [fu_area, fu_area_on, fu_area_png, fu_area_note],
         )  # fmt: skip
         sent = (
-            on_sent_preview, [picker, fu_starter, fu_prompt, fu_object, fu_area_png], fu_sent,
+            on_sent_preview, [picker, fu_models, fu_prompt, fu_object, fu_area_png], fu_sent,
         )  # fmt: skip
-        fu_tab.select(*fu_open).then(*sent)
-        picker.input(*fu_open).then(*sent)
+        limits = (on_models_change, fu_models, [fu_limit_group, fu_mix_note])
+        fu_tab.select(*fu_open).then(*limits).then(*sent).then(*area_load)
+        fu_models.change(*limits, show_progress="hidden").then(*sent, show_progress="hidden")
         fu_strip.select(
-            on_pick_viewpoint,
-            [picker, version, fu_vp_ids, obj_job, placing],
-            [fu_vp, fu_name, fu_intro, fu_gallery, fu_keys, fu_picked, fu_move, *scene_outputs],
-        ).then(None, fu_move, None, js=SET_CAMERA_JS).then(*area_load)
-        fu_strip_out = [fu_status, fu_strip, fu_vp_ids, fu_vp, fu_name]
+            on_select_view, [picker, fu_vp_ids],
+            [fu_vp, fu_intro, fu_gallery, fu_keys, fu_picked, fu_before, fu_result,
+             fu_details, fu_from, fu_show3d, fu_shown],
+        ).then(*area_load)  # fmt: skip
+        make_in = [picker, fu_prompt, fu_object, fu_vp, fu_parent, fu_area_png, fu_area_on,
+                   fu_models]  # fmt: skip
+        make_out = [fu_status, fu_job, fu_vp, fu_parent, fu_parent_note, fu_gallery, fu_keys,
+                    fu_timer]  # fmt: skip
+        parent_shown = (lambda p: gr.update(visible=bool(p)), fu_parent, fu_parent_group)
+        clicked(fu_make, "⏳ Starting…", on_make_future, make_in, make_out).then(*parent_shown)
         clicked(
-            fu_save, "⏳ Saving…", on_save_view, [camera_json, picker, fu_name, version],
-            [*fu_strip_out, fu_intro, fu_gallery, fu_keys, fu_pending, fu_timer],
-            js=GET_CAMERA_JS,
-        )  # fmt: skip
-        for button, action in ((fu_rename, "rename"), (fu_up, "up"), (fu_down, "down"),
-                               (fu_remove, "remove")):  # fmt: skip
-            button.click(
-                lambda s, v, n, a=action: on_manage_viewpoint(a, s, v, n),
-                [picker, fu_vp, fu_name], [*fu_strip_out, fu_gallery, fu_keys],
-            )  # fmt: skip
-        clicked(
-            fu_make, "⏳ Starting…", on_make_future,
-            # States go last: GET_CAMERA_JS only replaces the first input.
-            [camera_json, picker, fu_starter, fu_prompt, fu_object, fu_seed, fu_speed, fu_vp,
-             fu_parent, version, fu_area_png, fu_area_on, fu_try],
-            [fu_status, fu_job, fu_vp, fu_parent, fu_parent_note, fu_strip, fu_vp_ids, fu_name,
-             fu_gallery, fu_keys, fu_timer],
-            js=GET_CAMERA_JS,
-        ).then(lambda p: gr.update(visible=bool(p)), fu_parent, fu_parent_group)  # fmt: skip
+            fu_reseed, "⏳ Starting…", lambda *a: on_make_future(*a, new_seed=True), make_in,
+            make_out,
+        ).then(*parent_shown)  # fmt: skip
         fu_timer.tick(
             on_futures_tick, [fu_job, fu_pending, picker, fu_vp],
             [fu_status, fu_job, fu_pending, fu_result, fu_details, fu_from, fu_gallery,
-             fu_keys, fu_strip, fu_timer, fu_shown, fu_changed, fu_detected],
+             fu_keys, fu_strip, fu_timer, fu_shown, fu_changed, fu_detected, vw_strip,
+             fu_show3d],
             concurrency_limit=1, show_progress="hidden",
         )  # fmt: skip
         # A started or finished future adds a line to the prompt log.
         fu_job.change(*log)
         fu_gallery.select(
             on_pick_tile, [picker, fu_vp, fu_keys, fu_picked],
-            [fu_result, fu_details, fu_from, fu_shown, fu_picked, fu_pick_note, fu_overlay,
+            [fu_result, fu_details, fu_from, fu_show3d, fu_shown, fu_picked, fu_pick_note,
              fu_changed, fu_detected],
+        )  # fmt: skip
+        fu_show3d.click(
+            on_show_in_3d, [picker, version, fu_vp, fu_shown, obj_job, placing],
+            [tabs, fu_overlay, fu_move, *scene_outputs],
         ).then(None, fu_overlay, None, js=SHOW_FUTURE_JS)  # fmt: skip
         # `input` only (a programmatic value change must not delete); `fu_deleted` keeps
         # the last request, so an event that arrives twice deletes one future, not two.
@@ -3419,15 +3487,16 @@ def build() -> gr.Blocks:
              fu_shown, fu_overlay, fu_parent, fu_parent_note, fu_parent_group, fu_deleted],
         ).then(None, fu_overlay, None, js=HIDE_FUTURE_JS).then(
             # The shown future was deleted (no tile shown): hide its two small images too.
-            lambda shown: [gr.skip()] * 2 if shown else [gr.update(value=None, visible=False)] * 2,
-            fu_shown, [fu_changed, fu_detected],
+            lambda shown: [gr.skip()] * 3 if shown else
+            [gr.update(value=None, visible=False)] * 2 + [gr.update(interactive=False)],
+            fu_shown, [fu_changed, fu_detected, fu_show3d],
         )  # fmt: skip
         fu_from.click(on_start_from, fu_shown, [fu_parent, fu_parent_note, fu_parent_group]).then(
             *area_load
         )
         fu_detect.click(
-            on_detect_objects, [picker, fu_vp, fu_object], [fu_status, fu_detected],
-            concurrency_limit=1,
+            on_detect_objects, [picker, fu_vp, fu_object, fu_models],
+            [fu_status, fu_detected, fu_details_box], concurrency_limit=1,
         )  # fmt: skip
         fu_parent_clear.click(
             lambda: (None, "", gr.update(visible=False)), None,
@@ -3445,17 +3514,22 @@ def build() -> gr.Blocks:
             on_compare, [picker, fu_vp, fu_picked],
             [fu_cmp, fu_cmp_a, fu_cmp_a_md, fu_cmp_a_det, fu_cmp_b, fu_cmp_b_md, fu_cmp_b_det],
         )  # fmt: skip
-        clicked(
-            fu_settings_save, "⏳ Saving…", on_save_future_settings,
-            [picker, fu_starters, fu_editor], [fu_status, fu_starter],
-        ).then(*sent)  # fmt: skip
 
-        # Prompt instructions in Gradio's Settings dialog (the page script moves them there)
+        # Settings dialog: futures defaults and prompt instructions (the page script moves
+        # them there)
+        picker.change(
+            on_future_settings, picker, [st_models, st_seed, st_speed, st_note],
+            show_progress="hidden",
+        )  # fmt: skip
+        clicked(
+            st_save, "⏳ Saving…", on_save_future_settings,
+            [picker, st_models, st_seed, st_speed], [st_status, fu_models],
+        )  # fmt: skip
         picker.change(on_instructions, picker, [*in_texts, in_note], show_progress="hidden")
         saving = (in_save, "⏳ Saving…", on_save_instructions, [picker, *in_texts], in_status)
         clicked(*saving).then(*sent)
         in_reset.click(lambda: _instruction_texts(None), None, in_texts)
-        for comp in (fu_starter, fu_prompt, fu_object, fu_area_png):
+        for comp in (fu_prompt, fu_object, fu_area_png):
             comp.change(*sent, show_progress="hidden")
 
         # Downloads (always the full files, whatever is hidden)

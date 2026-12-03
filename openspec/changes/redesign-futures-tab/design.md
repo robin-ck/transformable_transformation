@@ -37,7 +37,7 @@ Saved views  [□][□][□][□]        (pick one; required)
 What changes  [______________________________]
 Object to change [____] [Detect]    ▸ Paint area      ← instruction models only
 (from: "<parent>"  [Start fresh])                       ← only when a parent is set
-[Make future]   status line
+[Make future] [Try another seed]   status line
 
 Before (plain render)          |  After (selected future)
                                ▸ Details: what was sent, changed area,
@@ -48,6 +48,7 @@ Futures of this view  [gallery]               [Compare]
 ```
 
 - **Models:** checkboxes, ticked from the scene's default models (Settings). At least one must be ticked; Make is disabled otherwise. One future per ticked model, same seed, in parallel (today's Try editors behaviour).
+- **Try another seed:** makes the same futures again with a new random seed, without changing the seed in Settings; the status and details show the seed used.
 - **Conditional options:** Object to change, Detect and Paint area show when at least one ticked model is an instruction editor (`EditorSpec.instruct`). If SDXL models are also ticked, a small note says they get the prompt without object or area. Area and object stay mutually exclusive, as today.
 - **Saved view required:** Make needs a selected view; there is no "make from the current camera" here (the camera lives in the Scene tab).
 - **Before/after:** the plain render of the selected view on the left, the selected future on the right, each large. Clicking a gallery tile fills "After".

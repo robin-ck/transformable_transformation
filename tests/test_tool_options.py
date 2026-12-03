@@ -3,7 +3,8 @@ from splat_studio.space.jobs import LocalStore
 
 
 def test_clean_keeps_known_ids_in_tab_order():
-    assert tool_options.clean(["futures", "nope", "history", "futures"]) == ["history", "futures"]
+    assert tool_options.clean(["preview", "nope", "history", "preview"]) == ["history", "preview"]
+    assert tool_options.clean(["futures"]) == []  # its own top-level tab now
     assert tool_options.clean("history") == []
     assert tool_options.clean(None) == []
 
@@ -22,8 +23,8 @@ def test_load_default_is_all_visible(tmp_path):
 def test_save_and_load_round_trip_keeps_other_keys(tmp_path):
     store = LocalStore(tmp_path)
     store.write_json(tool_options.PATH, {"other": 1})
-    assert tool_options.save(store, ["futures", "bogus", "edit"]) == ["edit", "futures"]
-    assert tool_options.load(store) == ["edit", "futures"]
+    assert tool_options.save(store, ["preview", "bogus", "edit"]) == ["edit", "preview"]
+    assert tool_options.load(store) == ["edit", "preview"]
     assert store.read_json(tool_options.PATH)["other"] == 1
 
 

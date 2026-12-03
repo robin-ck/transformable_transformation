@@ -28,6 +28,7 @@ import numpy as np
 from splat_studio import models
 from splat_studio.editing import annotate, area, instructions, masking
 
+from . import viewpoints
 from .jobs import FINAL, Job, JobManager
 from .viewpoints import Starter, Viewpoint
 
@@ -46,7 +47,7 @@ def compose_prompt(starter: Starter | None, own: str | None) -> str:
     parts = [starter.text.strip() if starter else "", own]
     prompt = ", ".join(p for p in parts if p)
     if not prompt:
-        raise FutureError("Type what should change, or pick a starter direction.")
+        raise FutureError("Type what should change.")
     if len(prompt) > MAX_PROMPT:
         raise FutureError(
             f"The prompt is {len(prompt)} characters long (starter included); the limit is "
@@ -55,8 +56,7 @@ def compose_prompt(starter: Starter | None, own: str | None) -> str:
     return prompt
 
 
-SPEEDS = ("fast", "quality")  # the Speed choice next to Make future
-DEFAULT_SPEED = "fast"
+SPEEDS, DEFAULT_SPEED = viewpoints.SPEEDS, viewpoints.DEFAULT_SPEED  # Settings dialog
 
 
 def steps_for(editor: str | None, speed: str | None) -> int:
