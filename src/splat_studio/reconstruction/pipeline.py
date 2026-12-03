@@ -51,16 +51,20 @@ GSPLAT_STEPS = 30_000
 ABSGS_GROW_GRAD2D = 0.0008
 
 
-def train_command(gsplat_dir: Path, data_dir: Path, result_dir: Path, steps: int) -> list[str]:
+def train_command(
+    gsplat_dir: Path, data_dir: Path, result_dir: Path, steps: int, sharp_foliage: bool = False
+) -> list[str]:
+    """`sharp_foliage` turns on AbsGS (scene setting, off by default)."""
     # +0.5 so gsplat's int(30,000 * scaler) gives exactly `steps`, not one fewer.
     scaler = (steps + 0.5) / GSPLAT_STEPS
+    absgs = ["--strategy.absgrad", "--strategy.grow_grad2d", str(ABSGS_GROW_GRAD2D)]
     return [
         "python", str(gsplat_dir / "examples" / "simple_trainer.py"), "default",
         "--data_dir", str(data_dir), "--result_dir", str(result_dir),
         "--data_factor", "1", "--steps_scaler", repr(scaler),
         "--max_steps", str(GSPLAT_STEPS), "--save_steps", str(GSPLAT_STEPS),
         "--ply_steps", str(GSPLAT_STEPS), "--save_ply",
-        "--strategy.absgrad", "--strategy.grow_grad2d", str(ABSGS_GROW_GRAD2D),
+        *(absgs if sharp_foliage else []),
         "--disable_viewer",
     ]  # fmt: skip
 
@@ -160,7 +164,7 @@ def run(
     res = timed(
         "train",
         lambda: subprocess.run(
-            train_command(gsplat_dir, data_dir, result_dir, s["steps"]),
+            train_command(gsplat_dir, data_dir, result_dir, s["steps"], s["sharp_foliage"]),
             capture_output=True,
             text=True,
         ),

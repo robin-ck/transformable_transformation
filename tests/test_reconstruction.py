@@ -77,8 +77,11 @@ def test_copy_photos_scales_large_ones_and_keeps_exif(tmp_path: Path) -> None:
 
 
 def test_scene_settings_default_and_overrides() -> None:
-    assert scene_settings.check_settings(None) == {"steps": 7000, "frames": 180, "max_side": 1600}
+    assert scene_settings.check_settings(None) == {
+        "steps": 7000, "frames": 180, "max_side": 1600, "sharp_foliage": False,
+    }  # fmt: skip
     assert scene_settings.check_settings({"steps": 3000.0})["steps"] == 3000
+    assert scene_settings.check_settings({"sharp_foliage": True})["sharp_foliage"] is True
     for bad, match in [
         ({"steps": 999}, "between"),
         ({"frames": 301}, "between"),
@@ -86,6 +89,7 @@ def test_scene_settings_default_and_overrides() -> None:
         ({"steps": 1500.5}, "whole number"),
         ({"steps": True}, "whole number"),
         ({"sh_degree": 3}, "unknown"),
+        ({"sharp_foliage": 1}, "true or false"),
     ]:
         with pytest.raises(ValueError, match=match):
             scene_settings.check_settings(bad)
@@ -93,10 +97,18 @@ def test_scene_settings_default_and_overrides() -> None:
 
 def test_scene_presets_are_valid_and_named() -> None:
     for name, preset in scene_settings.PRESETS.items():
-        assert scene_settings.check_settings(preset) == preset
+        assert scene_settings.check_settings(preset) == {**preset, "sharp_foliage": False}
         assert scene_settings.preset_of(preset) == name
+        assert scene_settings.preset_of({**preset, "sharp_foliage": True}) == name
         scene_settings.check_time(preset)  # every preset fits the time limit
     assert scene_settings.preset_of({"steps": 7500}) is None
+
+
+def test_sharp_foliage_costs_more_training_time() -> None:
+    plain = scene_settings.estimate_breakdown(None)
+    sharp = scene_settings.estimate_breakdown({"sharp_foliage": True})
+    assert sharp["training"] == pytest.approx(plain["training"] * scene_settings.ABSGS_FACTOR)
+    assert sharp["poses"] == plain["poses"]
 
 
 def test_scene_estimate_bounds_the_measured_runs() -> None:
@@ -260,7 +272,13 @@ def test_too_few_photos_fails_before_gpu_work(tmp_path: Path) -> None:
 def test_train_command_saves_ply(tmp_path: Path) -> None:
     cmd = pipeline.train_command(tmp_path, tmp_path / "d", tmp_path / "r", 500)
     assert "--save_ply" in cmd and cmd[cmd.index("--max_steps") + 1] == "30000"
+    assert "--strategy.absgrad" not in cmd  # sharp foliage is off by default
+
+
+def test_train_command_sharp_foliage_uses_absgs(tmp_path: Path) -> None:
+    cmd = pipeline.train_command(tmp_path, tmp_path / "d", tmp_path / "r", 500, True)
     assert "--strategy.absgrad" in cmd
+    assert cmd[cmd.index("--strategy.grow_grad2d") + 1] == "0.0008"
 
 
 @pytest.mark.parametrize("steps", [1000, 3000, 7000, 7001, 15000, 29999, 30000])

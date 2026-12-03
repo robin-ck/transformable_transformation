@@ -1,4 +1,5 @@
-"""Settings for a new scene (scene-settings): training steps, video frames, image size.
+"""Settings for a new scene (scene-settings): training steps, video frames, image size,
+and on/off switches such as sharper foliage.
 
 The user picks a preset or moves the sliders on the New scene tab. The Space checks the
 values before it uploads anything, and `pipeline.run` checks them again on the GPU
@@ -23,12 +24,24 @@ PRESETS: dict[str, dict[str, int]] = {
     "High": {"steps": 15000, "frames": 240, "max_side": 1600},
 }
 DEFAULT_PRESET = "Standard"
+# On/off switches, apart from the presets, with their default. "sharp_foliage" trains with
+# AbsGS (pipeline.train_command): trees, hedges and grass get sharper, but the scene grows
+# more Gaussians, so it trains longer and its files are larger. Off for older jobs.
+SWITCHES: dict[str, bool] = {"sharp_foliage": False}
 
 
-def check_settings(settings: dict | None) -> dict[str, int]:
-    """The full settings: the default preset, overridden by `settings`. Raises ValueError."""
-    out = dict(PRESETS[DEFAULT_PRESET])
+def check_settings(settings: dict | None) -> dict:
+    """The full settings: the default preset and switches, overridden by `settings`.
+
+    Raises ValueError. Switch values are bools; the others whole numbers.
+    """
+    out: dict = {**PRESETS[DEFAULT_PRESET], **SWITCHES}
     for key, value in (settings or {}).items():
+        if key in SWITCHES:
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} must be true or false, got {value!r}")
+            out[key] = value
+            continue
         if key not in LIMITS:
             raise ValueError(f"unknown scene setting {key!r}")
         lo, hi = LIMITS[key]
@@ -43,9 +56,11 @@ def check_settings(settings: dict | None) -> dict[str, int]:
 
 
 def preset_of(settings: dict) -> str | None:
-    """The preset name whose values `settings` matches, else None."""
+    """The preset name whose values `settings` matches, else None (switches aside)."""
     full = check_settings(settings)
-    return next((name for name, p in PRESETS.items() if p == full), None)
+    return next(
+        (name for name, p in PRESETS.items() if all(full[k] == v for k, v in p.items())), None
+    )
 
 
 # --- time and cost estimate ---------------------------------------------------------
@@ -68,8 +83,8 @@ TRAIN_STEP_S = 359.0 / 7000  # one step at 1,600 px while the scene still grows
 # Since the schedule is scaled to the steps (pipeline.train_command), the scene grows for
 # the first half of training and the second half runs on the grown scene.
 GROWN_FACTOR = 1.5  # how much slower those steps are; a guess, not measured
-# AbsGS splits foliage and grass into more Gaussians, so every step costs more; a guess
-# until a scene has been trained with it.
+# With sharp_foliage, AbsGS splits foliage and grass into more Gaussians, so every step
+# costs more; a guess until a scene has been trained with it.
 ABSGS_FACTOR = 1.2
 SAVING_S = 30.0  # export, upload and downloading the inputs
 MAX_S = 4 * 60 * 60  # refuse longer estimates; the job's hard timeout is 5 h
@@ -82,10 +97,11 @@ def estimate_breakdown(settings: dict | None, photos: int | None = None) -> dict
     pixels = (s["max_side"] / LIMITS["max_side"][1]) ** 2
     early = s["steps"] / 2
     late = s["steps"] - early
+    absgs = ABSGS_FACTOR if s["sharp_foliage"] else 1.0
     return {
         "frames": 0.0 if photos else FRAMES_S,
         "poses": POSES_S * (images / POSES_FRAMES) ** POSES_POWER,
-        "training": TRAIN_STEP_S * pixels * ABSGS_FACTOR * (early + GROWN_FACTOR * late),
+        "training": TRAIN_STEP_S * pixels * absgs * (early + GROWN_FACTOR * late),
         "saving": SAVING_S,
     }
 

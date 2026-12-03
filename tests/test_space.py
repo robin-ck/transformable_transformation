@@ -133,7 +133,7 @@ def setup(tmp_path: Path):
 def test_create_uploads_inputs_and_spawns(setup) -> None:
     store, client, _clock, mgr, upload = setup
     job = mgr.create(upload, {"steps": 3000})
-    used = {**scene_settings.PRESETS["Standard"], "steps": 3000}
+    used = {**scene_settings.PRESETS["Standard"], **scene_settings.SWITCHES, "steps": 3000}
     assert client.submitted == [(job.job_id, used)]
     assert job.params == used  # recorded in job.json
     assert job.status == "queued" and job.call_id == f"fc-{job.job_id}"
@@ -196,7 +196,8 @@ def test_spawn_failure_is_reported(setup) -> None:
 def test_create_defaults_to_standard(setup) -> None:
     _store, client, _clock, mgr, upload = setup
     job = mgr.create(upload)
-    assert client.submitted == [(job.job_id, scene_settings.PRESETS["Standard"])]
+    used = {**scene_settings.PRESETS["Standard"], **scene_settings.SWITCHES}
+    assert client.submitted == [(job.job_id, used)]
 
 
 @pytest.mark.parametrize(
