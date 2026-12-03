@@ -109,6 +109,7 @@ def load_env_file(path: Path) -> None:
 
 
 load_env_file(Path(__file__).resolve().parent.parent / ".env")  # local runs only
+load_env_file(Path(__file__).resolve().parent.parent / "deploy.env")  # committed, non-secret
 DATASET = os.environ.get("SPLAT_STUDIO_DATASET")
 STORE = HubStore(DATASET, os.environ.get("HF_TOKEN")) if DATASET else LocalStore(Path("local_data"))
 JOBS = JobManager(STORE)
