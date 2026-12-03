@@ -80,8 +80,7 @@ POSES_S, POSES_FRAMES = 503.0, 180
 # guess. Photo sets use exhaustive matching (every pair), so they may take longer.
 POSES_POWER = 1.5
 TRAIN_STEP_S = 359.0 / 7000  # one step at 1,600 px while the scene still grows
-# Since the schedule is scaled to the steps (pipeline.train_command), the scene grows for
-# the first half of training and the second half runs on the grown scene.
+GROWN_AFTER = 7000  # steps after this run on more Gaussians (gsplat adds them until 15k)
 GROWN_FACTOR = 1.5  # how much slower those steps are; a guess, not measured
 # With sharp_foliage, AbsGS splits foliage and grass into more Gaussians, so every step
 # costs more; a guess until a scene has been trained with it.
@@ -95,7 +94,7 @@ def estimate_breakdown(settings: dict | None, photos: int | None = None) -> dict
     s = check_settings(settings)
     images = photos or s["frames"]
     pixels = (s["max_side"] / LIMITS["max_side"][1]) ** 2
-    early = s["steps"] / 2
+    early = min(s["steps"], GROWN_AFTER)
     late = s["steps"] - early
     absgs = ABSGS_FACTOR if s["sharp_foliage"] else 1.0
     return {
