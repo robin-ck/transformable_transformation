@@ -21,7 +21,14 @@ ALLOWED_LICENCES = frozenset(
 )
 # Licences allowed only for research use, and only for an editor that is not the
 # default (the user picks it per scene). Recorded in openspec/project.md.
-RESEARCH_ONLY_LICENCES = frozenset({"flux-1-dev-non-commercial-license", "nvidia-license"})
+RESEARCH_ONLY_LICENCES = frozenset(
+    {
+        "flux-1-dev-non-commercial-license",
+        "nvidia-license",
+        "qwen-research",
+        "flux-kommunity-license",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,31 @@ STEP1X_EDIT = ModelSpec(
     gpu="L40S",
     role="instruction edits with a thinking step that rewrites the prompt",
 )
+# Image lab editors (add-image-lab): scene-free edits of uploaded photos, also under
+# Futures' "Try editors". Commits and licences read from huggingface.co/api/models and
+# the licence files on 2026-12-08. Mage-Flow-Edit-Turbo was dropped: Microsoft's repo
+# is not reachable (401), only personal copies exist.
+QWEN_IMAGE_21 = ModelSpec(
+    repo_id="Qwen/Qwen-Image-2.1-Turbo",
+    revision="fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+    licence="qwen-research",  # research or evaluation only (openspec/project.md)
+    gpu="H100",
+    role="instruction edits with reference images (7 B, 8-step saved schedule, CFG 1)",
+)
+FLUX3_KLEIN = ModelSpec(
+    repo_id="black-forest-labs/flux-3-image-klein",
+    revision="3b767ff9b5261d71645e2ec49d87d298d955238d",
+    licence="flux-kommunity-license",  # non-commercial research (openspec/project.md)
+    gpu="L40S",
+    role="edits with up to 10 references (5.6 B, distilled, 16 steps, about 31 GB)",
+)
+LLADA_IMAGE = ModelSpec(
+    repo_id="inclusionAI/LLaDA-Image-Turbo",
+    revision="f4afc52d925bbac4e22a1c947111fc1f127e37e5",
+    licence="apache-2.0",
+    gpu="L40S",
+    role="fast edits of one image (6.5 B, 4 steps, guidance 1)",
+)
 UNION_CONTROLNET = ModelSpec(
     repo_id="xinsir/controlnet-union-sdxl-1.0",
     revision="801a4a3fa3d4c936f4feea95b98607bc6726f80c",
@@ -205,9 +237,15 @@ class EditorSpec:
     # editor cannot mask. Not part of `label`, so stored model labels stay the same.
     mask_models: tuple[ModelSpec, ...] = ()
     # RESTYLE: whole view + control image + negative prompt; INSTRUCT: follows an
-    # instruction and keeps the rest (add-futures-editors). Instruction editors can mask.
+    # instruction and keeps the rest (add-futures-editors). Only editors with
+    # `mask_models` can limit changes to an object or area (`can_mask`).
     kind: str = RESTYLE
     short: str = ""  # tile and Compare caption, e.g. "Qwen"; empty: `name`
+    # add-image-lab: how many input images the editor takes (the main image plus
+    # references), and whether a scene may pick it as its editor in Futures Settings.
+    # Image lab editors cannot mask, so they are only offered under "Try editors".
+    max_images: int = 1
+    scene_editor: bool = True
 
     @property
     def tag(self) -> str:
@@ -283,6 +321,7 @@ EDITORS = {
         mask_models=(MASK_DETECTOR, MASK_SEGMENTER),
         kind=INSTRUCT,
         short="Qwen",
+        max_images=3,  # QwenImageEditPlusPipeline takes a list; 3 until the trial says more
     ),
     "flux2-klein": EditorSpec(
         key="flux2-klein",
@@ -308,8 +347,57 @@ EDITORS = {
         kind=INSTRUCT,
         short="Step1X",
     ),
+    # add-image-lab. Not scene editors: they cannot mask. Steps are starting values.
+    "qwen-image-21": EditorSpec(
+        key="qwen-image-21",
+        name="Qwen-Image-2.1 Turbo (references, research use only)",
+        models=(QWEN_IMAGE_21,),
+        uses_depth=False,
+        modal_class="QwenImage21Renderer",
+        steps=8,  # the checkpoint's saved schedule
+        fast_steps=8,
+        kind=INSTRUCT,
+        short="Qwen 2.1",
+        max_images=5,
+        scene_editor=False,
+    ),
+    "flux3-klein": EditorSpec(
+        key="flux3-klein",
+        name="FLUX 3 Image Klein (references, research use only)",
+        models=(FLUX3_KLEIN,),
+        uses_depth=False,
+        modal_class="Flux3KleinRenderer",
+        steps=16,
+        fast_steps=12,
+        kind=INSTRUCT,
+        short="FLUX 3 Klein",
+        max_images=5,
+        scene_editor=False,
+    ),
+    "llada-image": EditorSpec(
+        key="llada-image",
+        name="LLaDA-Image Turbo (fast edits)",
+        models=(LLADA_IMAGE,),
+        uses_depth=False,
+        modal_class="LLaDAImageRenderer",
+        steps=4,
+        fast_steps=4,
+        kind=INSTRUCT,
+        short="LLaDA",
+        scene_editor=False,
+    ),
 }
 DEFAULT_EDITOR = "sdxl-depth"
+
+
+def scene_editors() -> dict[str, EditorSpec]:
+    """Editors a scene may pick in Futures Settings, in registry order (add-image-lab)."""
+    return {k: e for k, e in EDITORS.items() if e.scene_editor}
+
+
+def lab_editors() -> dict[str, EditorSpec]:
+    """Editors the Image lab offers: every instruction editor, in registry order."""
+    return {k: e for k, e in EDITORS.items() if e.instruct}
 
 
 def editor_spec(key: str | None) -> EditorSpec:
@@ -337,4 +425,7 @@ ALL = (
     UNION_CONTROLNET,
     SDXL_LIGHTNING,
     DIFIX,
+    QWEN_IMAGE_21,
+    FLUX3_KLEIN,
+    LLADA_IMAGE,
 )

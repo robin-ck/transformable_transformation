@@ -127,6 +127,25 @@ def submit_preview(
     )
 
 
+def submit_lab(
+    job_id: str,
+    out_prefix: str,
+    main_path: str,
+    ref_paths: list[str],
+    prompt: str,
+    class_name: str,
+    seed: int = 0,
+    steps: int | None = None,
+    negative: str | None = None,
+) -> str:
+    """An Image lab edit (add-image-lab) on the editor's Modal class: no scene, no render.
+    `prompt` is the full text sent (`lab_prompts.sent_prompt`)."""
+    return spawn_method(
+        class_name, "edit_images", job_id, out_prefix, main_path, list(ref_paths), prompt,
+        seed=seed, steps=steps, negative=negative,
+    )  # fmt: skip
+
+
 def submit_view(
     scene_path: str, camera: dict, out_prefix: str, class_name: str = "PreviewRenderer"
 ) -> str:

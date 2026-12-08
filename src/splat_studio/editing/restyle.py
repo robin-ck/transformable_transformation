@@ -123,6 +123,18 @@ def allow_sdpa_without_gqa(functional: Any) -> None:
     functional.scaled_dot_product_attention = wrapped
 
 
+def edit_images(editor: Any, images: list, prompt: str, seed: int, **options: Any) -> Any:
+    """Image lab (add-image-lab): edit `images[0]` from `prompt`, with `images[1:]` as
+    references. Raises ValueError when the editor takes fewer images than given."""
+    images = list(images)
+    if not images:
+        raise ValueError("edit needs at least one image")
+    limit = editor.spec.max_images
+    if len(images) > limit:
+        raise ValueError(f"{editor.spec.tag} takes at most {limit} image(s), got {len(images)}")
+    return editor.restyle(images[0], None, prompt, seed, references=images[1:], **options)
+
+
 class FluxKontextEditor:
     """FLUX.1 Kontext dev: edits the image as the prompt instructs and keeps the rest.
 
@@ -137,6 +149,10 @@ class FluxKontextEditor:
         self.key, self.label = spec.key, spec.label
         self.licence, self.uses_depth = spec.licence, spec.uses_depth
         self.pipe = None
+        self.last_info: dict = {}
+
+    def edit(self, images: list, prompt: str, seed: int, **options: Any) -> Any:
+        return edit_images(self, images, prompt, seed, **options)
 
     def load(self) -> None:
         import torch
@@ -244,6 +260,10 @@ class _Base:
         self.pipe = None
         self.last_info: dict = {}
 
+    def edit(self, images: list, prompt: str, seed: int, **options: Any) -> Any:
+        """Image lab: `images[0]` edited, `images[1:]` as references (`edit_images`)."""
+        return edit_images(self, images, prompt, seed, **options)
+
     @staticmethod
     def _seeded(seed: int):
         import torch
@@ -347,13 +367,13 @@ class QwenEditEditor(_Base):
         self.pipe = pipe
 
     def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *, steps: int = 8,
-                **_: Any) -> Any:  # fmt: skip
+                references: list | None = None, **_: Any) -> Any:  # fmt: skip
         if self.pipe is None:
             self.load()
         self.pipe.set_adapters([lightning_adapter(steps)])
         self.last_info = {}
         out = self.pipe(
-            image=[image],
+            image=[image, *(references or [])],
             prompt=prompt.strip(),
             negative_prompt=" ",
             true_cfg_scale=1.0,
@@ -429,6 +449,116 @@ class Step1XEditor(_Base):
         return self._back_to(images[0], image)
 
 
+# --- add-image-lab ------------------------------------------------------------------
+# Scene-free editors. Only their `edit` is used by the lab; `restyle` keeps the shared
+# signature so Futures' "Try editors" can run them on a view's start image too.
+
+
+class QwenImage21Editor(_Base):
+    """Qwen-Image-2.1 Turbo: the checkpoint's saved 8-step schedule, CFG 1. Reference
+    images go after the main image in one list (shown on the card, checked in the trial)."""
+
+    def load(self) -> None:
+        import torch
+        from diffusers import QwenImage21Pipeline
+
+        allow_sdpa_without_gqa(torch.nn.functional)
+        (model,) = self.spec.models
+        self.pipe = QwenImage21Pipeline.from_pretrained(
+            model.repo_id, revision=model.revision, dtype=torch.bfloat16
+        ).to("cuda")
+
+    def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *,
+                references: list | None = None, **_: Any) -> Any:  # fmt: skip
+        if self.pipe is None:
+            self.load()
+        images = [im.convert("RGBA") for im in (image, *(references or []))]
+        width, height = multiple_of(image.size)
+        self.last_info = {}
+        out = self.pipe(
+            image=images if len(images) > 1 else images[0],
+            prompt=prompt.strip(),
+            width=width,
+            height=height,
+            use_kv_cache=True,
+            generator=self._seeded(seed),
+        ).images[0]
+        return self._back_to(out.convert("RGB"), image)
+
+
+class Flux3KleinEditor(_Base):
+    """FLUX 3 Image Klein (distilled, no guidance) through diffusers' ModularPipeline.
+    `image` takes one image or a list of up to 10 references."""
+
+    def load(self) -> None:
+        import torch
+        from diffusers import ModularPipeline
+
+        (model,) = self.spec.models
+        pipe = ModularPipeline.from_pretrained(model.repo_id, revision=model.revision)
+        pipe.load_components(dtype={"vae": torch.float32, "default": torch.bfloat16})
+        self.pipe = pipe.to("cuda")
+
+    def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *, steps: int = 16,
+                references: list | None = None, **_: Any) -> Any:  # fmt: skip
+        if self.pipe is None:
+            self.load()
+        images = [image, *(references or [])]
+        self.last_info = {}
+        out = self.pipe(
+            prompt=prompt.strip(),
+            image=images if len(images) > 1 else image,
+            num_inference_steps=int(steps),
+            generator=self._seeded(seed),
+            output="images",
+        )[0]
+        return self._back_to(out, image)
+
+
+LLADA_DIR_ENV = "LLADA_IMAGE_DIR"  # checkout of github.com/inclusionAI/LLaDA-Image
+
+
+class LLaDAImageEditor(_Base):
+    """LLaDA-Image Turbo: 4 steps, guidance 1. Its pipeline lives in the project's own
+    `src` package (a checkout at `$LLADA_IMAGE_DIR`, see modal_app), not in diffusers."""
+
+    def load(self) -> None:
+        import importlib
+        import os
+        import sys
+
+        import torch
+
+        root = os.environ.get(LLADA_DIR_ENV)
+        if not root:
+            raise RuntimeError(f"{LLADA_DIR_ENV} is not set; the LLaDA-Image checkout is missing")
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        pipeline_cls = importlib.import_module("src").LLaDAImagePipeline
+        (model,) = self.spec.models
+        self.pipe = pipeline_cls.from_pretrained(
+            model.repo_id, revision=model.revision, torch_dtype=torch.bfloat16, device="cuda"
+        )
+
+    def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *, steps: int = 4,
+                **_: Any) -> Any:  # fmt: skip
+        if self.pipe is None:
+            self.load()
+        width, height = multiple_of(image.size, 32)  # editing needs multiples of 32
+        self.last_info = {}
+        out = self.pipe(
+            prompt=prompt.strip(),
+            image=image.resize((width, height)),
+            generation_mode="editing",
+            width=width,
+            height=height,
+            num_inference_steps=int(steps),
+            guidance_scale=1.0,
+            generator=self._seeded(seed),
+        ).images[0]
+        return self._back_to(out, image)
+
+
 _CLASSES = {
     "sdxl-depth": SdxlDepthEditor,
     "flux-kontext": FluxKontextEditor,
@@ -436,6 +566,9 @@ _CLASSES = {
     "qwen-edit": QwenEditEditor,
     "flux2-klein": Flux2KleinEditor,
     "step1x-edit": Step1XEditor,
+    "qwen-image-21": QwenImage21Editor,
+    "flux3-klein": Flux3KleinEditor,
+    "llada-image": LLaDAImageEditor,
 }
 
 

@@ -112,7 +112,10 @@ def test_sdpa_shim_drops_false_gqa_and_refuses_true():
 def test_every_editor_sets_its_steps():
     assert models.editor_spec("sdxl-depth").steps == 30  # Preview tool keeps 30
     for spec in models.EDITORS.values():
-        assert 0 < spec.fast_steps < spec.steps, spec.key
+        # Lab editors with a fixed distilled schedule run the same steps at both speeds.
+        assert 0 < spec.fast_steps <= spec.steps, spec.key
+        if spec.scene_editor:
+            assert spec.fast_steps < spec.steps, spec.key
 
 
 def test_only_kontext_masks_with_open_models():
@@ -138,8 +141,10 @@ def test_new_editors_are_open_licence_and_never_default():
 def test_kind_decides_masking_and_depth():
     for spec in models.EDITORS.values():
         assert spec.kind in (models.RESTYLE, models.INSTRUCT), spec.key
-        # Instruction editors mask and need no depth; restyle editors the other way round.
-        assert spec.can_mask == spec.instruct == (not spec.uses_depth), spec.key
+        # Instruction editors need no depth; restyle editors do. Scene instruction editors
+        # mask; Image lab editors (not scene editors) do not.
+        assert spec.instruct == (not spec.uses_depth), spec.key
+        assert spec.can_mask == (spec.instruct and spec.scene_editor), spec.key
     assert len({s.modal_class for s in models.EDITORS.values()}) == len(models.EDITORS)
     assert len({s.tag for s in models.EDITORS.values()}) == len(models.EDITORS)
 
@@ -183,3 +188,23 @@ def test_canny_control_is_rgb_edges_of_same_size():
     assert edges.size == img.size and edges.mode == "RGB"
     px = edges.load()
     assert px[0, 0] == (0, 0, 0) and any(px[16, y] == (255, 255, 255) for y in range(12, 36))
+
+
+def test_lab_editors_are_instruction_editors_and_not_scene_editors():
+    lab = models.lab_editors()
+    assert all(e.instruct for e in lab.values())
+    assert {"flux-kontext", "qwen-edit", "flux2-klein", "step1x-edit"} <= set(lab)
+    assert not {"sdxl-depth", "sdxl-union"} & set(lab)
+    for key in ("qwen-image-21", "flux3-klein", "llada-image"):
+        spec = models.editor_spec(key)
+        assert key in lab and not spec.scene_editor and not spec.can_mask
+        assert key not in models.scene_editors()
+    assert models.DEFAULT_EDITOR in models.scene_editors()
+
+
+def test_every_editor_takes_at_least_one_image():
+    for editor in models.EDITORS.values():
+        assert editor.max_images >= 1, editor.key
+        # Restyle editors get one render plus a control image, never references.
+        if not editor.instruct:
+            assert editor.max_images == 1, editor.key

@@ -1068,6 +1068,46 @@ def check_edit_image() -> dict:
 VIEWER_BACKGROUND = (31, 36, 48)  # the viewer's #1f2430, behind empty parts of the view
 
 
+# Image lab editors (add-image-lab). Qwen-Image-2.1 and FLUX 3 Klein need diffusers
+# from git (QwenImage21Pipeline, the FLUX 3 modular blocks) and transformers >= 5.17;
+# they share one image. LLaDA-Image runs from the authors' repo (its `src` package) on
+# torch 2.8 as its card asks, so it gets a gsplat build on that torch.
+# TODO(add-image-lab 3.1/3.2/3.4): pin both git refs to commits at the first build.
+LAB_DIFFUSERS = "git+https://github.com/huggingface/diffusers.git@main"
+LLADA_REPO = "https://github.com/inclusionAI/LLaDA-Image.git"
+LLADA_REF = "main"
+LLADA_DIR = "/opt/llada-image"
+# Qwen-Image-2.1 Turbo: 7 B generator + VL encoder in bf16 (VRAM not stated): 80 GB.
+QWEN21_GPUS = ["A100-80GB", "H100"]
+# FLUX 3 Klein: about 31 GB peak in bf16 without the 9 B prompt upsampler.
+FLUX3_GPUS = ["L40S", "A100-80GB", "H100"]
+# LLaDA-Image Turbo: 6.5 B in bf16.
+LLADA_GPUS = ["L40S", "A100-80GB"]
+
+lab_image = (
+    gsplat_image_t26.pip_install(
+        LAB_DIFFUSERS,
+        "transformers>=5.17.0",
+        "accelerate",
+        "sentencepiece",
+        "protobuf",
+        "safetensors",
+        "pillow",
+    )
+    .env({"HF_HOME": f"{MODELS_DIR}/hf"})
+    .add_local_python_source("splat_studio")
+)
+gsplat_image_t28 = _gsplat_image("2.8.0", "0.23.0")
+llada_image = (
+    gsplat_image_t28.run_commands(
+        f"git clone {LLADA_REPO} {LLADA_DIR}",
+        f"cd {LLADA_DIR} && git checkout {LLADA_REF}",
+        f"pip install -r {LLADA_DIR}/requirements.txt",
+    )
+    .pip_install("diffusers==0.39.0", "transformers==4.57.6", "accelerate", "pillow")
+    .env({"HF_HOME": f"{MODELS_DIR}/hf", "LLADA_IMAGE_DIR": LLADA_DIR})
+    .add_local_python_source("splat_studio")
+)
 VIEW_FILES = ("render.png", "depth.png", "view.json")  # a viewpoint's stored files
 KEEP_IMAGES = 16  # finished futures kept in memory per container, as parents for the next
 
@@ -1272,6 +1312,101 @@ class _ViewRestyler:
         self.images[path] = img
         while len(self.images) > KEEP_IMAGES:
             self.images.pop(next(iter(self.images)))
+
+    @modal.method()
+    def edit_images(
+        self,
+        job_id: str,
+        out_prefix: str,
+        main_path: str,
+        ref_paths: list[str] | None,
+        prompt: str,
+        seed: int = 0,
+        steps: int | None = None,
+        negative: str | None = None,
+    ) -> dict:
+        """Image lab (add-image-lab): edit an uploaded image, no scene and no render.
+
+        `main_path` and `ref_paths` are dataset paths of the uploaded images; the editor
+        gets `[main, *refs]`. Uploads result.png and run.json to `out_prefix`
+        (`lab/<owner>/<job_id>`) in one commit and returns the image as `image_jpeg`.
+        `negative` goes to editors that use a negative prompt; others ignore it.
+        """
+        import threading
+
+        import torch
+        from huggingface_hub import HfApi
+
+        from splat_studio import models
+        from splat_studio.hub_outputs import finish_with_outputs
+        from splat_studio.reconstruction import errors
+        from splat_studio.reconstruction.cost import RunLog, gpu_from_device_name
+        from splat_studio.space import lab
+
+        repo = os.environ["SPLAT_STUDIO_DATASET"]
+        api = HfApi()
+        lab.check_job_prefix(out_prefix, job_id)
+        refs = list(ref_paths or [])
+        for path in (main_path, *refs):
+            lab.check_input_path(path, out_prefix)
+        gpu = gpu_from_device_name(torch.cuda.get_device_name(0), self.GPUS[0])
+        log = RunLog(job_id=job_id, gpu=gpu)
+        started = threading.Thread(
+            target=_upload_json, args=(api, repo, f"{out_prefix}/run.json", log.to_dict())
+        )
+        started.start()
+        spec = models.editor_spec(self.EDITOR)
+        steps = int(steps or spec.steps)
+        try:
+            if self.editor is None:
+                self._load_models()
+            self.loads.apply(log)
+            t = time.time()
+            images = [self._input_image(repo, p) for p in (main_path, *refs)]
+            log.stage("download_inputs", time.time() - t)
+            t = time.time()
+            options = {"steps": steps}
+            if negative:
+                options["negative_prompt"] = negative
+            styled = self.editor.edit(images, prompt, seed, **options)
+            log.stage("edit", time.time() - t)
+            info = {
+                "kind": "lab",
+                "editor": spec.key,
+                "model": spec.label,
+                "prompt": prompt,
+                "negative_prompt": negative,
+                "seed": seed,
+                "steps": steps,
+                "main_path": main_path,
+                "ref_paths": refs,
+                "size": list(styled.size),
+                **(getattr(self.editor, "last_info", None) or {}),
+            }
+            jpeg = _jpeg(styled)
+            started.join()
+            with tempfile.TemporaryDirectory() as tmp:
+                local = Path(tmp) / "result.png"
+                styled.save(local)
+                result = finish_with_outputs(
+                    api, repo, out_prefix, log, {f"{out_prefix}/result.png": local}, info,
+                    f"Lab {job_id}",
+                )  # fmt: skip
+            result["image_jpeg"] = jpeg
+        except errors.ReconstructionError as e:
+            result = log.finish("failed", e.to_dict()).to_dict()
+        except Exception as e:
+            import traceback
+
+            err = errors.preview_failed(repr(e))
+            err.detail = traceback.format_exc()[-errors.DETAIL_CHARS :]
+            result = log.finish("failed", err.to_dict()).to_dict()
+
+        started.join()
+        if result["status"] != "done":
+            _upload_json(api, repo, f"{out_prefix}/run.json", result)
+        print(_printable(result))
+        return result
 
     @modal.method()
     def render_view(self, scene_path: str, camera: dict, out_prefix: str) -> dict:
@@ -1672,6 +1807,33 @@ class Flux2KleinRenderer(_ViewRestyler):
     GPUS = KLEIN_GPUS
 
 
+@_restyler_cls(lab_image, QWEN21_GPUS)
+class QwenImage21Renderer(_ViewRestyler):
+    """Image lab (and Try editors) with Qwen-Image-2.1 Turbo, reference images allowed.
+    Test:  modal run modal_app/app.py::QwenImage21Renderer.warm"""
+
+    EDITOR = "qwen-image-21"
+    GPUS = QWEN21_GPUS
+
+
+@_restyler_cls(lab_image, FLUX3_GPUS)
+class Flux3KleinRenderer(_ViewRestyler):
+    """Image lab (and Try editors) with FLUX 3 Image Klein, reference images allowed.
+    Test:  modal run modal_app/app.py::Flux3KleinRenderer.warm"""
+
+    EDITOR = "flux3-klein"
+    GPUS = FLUX3_GPUS
+
+
+@_restyler_cls(llada_image, LLADA_GPUS)
+class LLaDAImageRenderer(_ViewRestyler):
+    """Image lab (and Try editors) with LLaDA-Image Turbo (one image).
+    Test:  modal run modal_app/app.py::LLaDAImageRenderer.warm"""
+
+    EDITOR = "llada-image"
+    GPUS = LLADA_GPUS
+
+
 @_restyler_cls(step1x_image, STEP1X_GPUS)
 class Step1XRenderer(_ViewRestyler):
     """Futures with Step1X-Edit v1.2 (thinking on, reflection off).
@@ -1699,6 +1861,9 @@ def _check_editor_imports(key: str) -> dict:
         "qwen-edit": ("QwenImageEditPlusPipeline", "FlowMatchEulerDiscreteScheduler"),
         "flux2-klein": ("Flux2KleinPipeline",),
         "step1x-edit": ("Step1XEditPipelineV1P2",),
+        "qwen-image-21": ("QwenImage21Pipeline",),
+        "flux3-klein": ("ModularPipeline",),
+        "llada-image": (),  # from the authors' `src`; checked in check_llada_image
     }
     import diffusers
 
@@ -1731,3 +1896,24 @@ def check_editors_image() -> dict:
 @app.function(image=step1x_image, timeout=300)
 def check_step1x_image() -> dict:
     return _check_editor_imports("step1x-edit")
+
+
+@app.function(image=lab_image, timeout=300)
+def check_lab_image() -> dict:
+    return {k: _check_editor_imports(k) for k in ("qwen-image-21", "flux3-klein")}
+
+
+@app.function(image=llada_image, timeout=300)
+def check_llada_image() -> dict:
+    import importlib
+    import sys
+
+    out = _check_editor_imports("llada-image")
+    sys.path.insert(0, LLADA_DIR)
+    try:
+        importlib.import_module("src").LLaDAImagePipeline  # noqa: B018
+        out["LLaDAImagePipeline"] = "ok"
+    except Exception as e:
+        out["LLaDAImagePipeline"] = f"{type(e).__name__}: {str(e)[:300]}"
+    print(json.dumps(out))
+    return out
