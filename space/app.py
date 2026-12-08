@@ -25,6 +25,9 @@ import gradio as gr
 
 # On the Space, splat_studio is uploaded next to this file; locally use src/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # lab_tab.py next to this file
+
+import lab_tab  # noqa: E402  (the Image lab tab, add-image-lab)
 
 from splat_studio import models  # noqa: E402
 from splat_studio.editing import annotate, area, instructions, masking  # noqa: E402
@@ -1631,6 +1634,7 @@ def on_pick_preview(ids: list[str] | None, evt: gr.SelectData):
 # --- Futures (add-viewpoint-futures) ---------------------------------------------------
 
 FUTURES = futures.FutureIndex(PREVIEWS)
+LAB = lab_tab.Lab(STORE)  # Image lab (add-image-lab)
 SETUPS: dict[str, viewpoints.Setup] = {}  # per scene; this Space is the only writer
 RUNNING: dict[str, Job] = {}  # futures this Space started, polled every second
 WARM_EVERY_S = 4 * 60  # a warm-up call keeps a container up for WARM_S (5 min) after it
@@ -1925,7 +1929,7 @@ def on_models_change(keys):
     note = gr.update(visible=False)
     if can and plain:
         note = gr.update(visible=True, value=(
-            f"*{', '.join(plain)} {'restyles' if len(plain) == 1 else 'restyle'} the whole "
+            f"*{', '.join(plain)} {'changes' if len(plain) == 1 else 'change'} the whole "
             "view: with an object or a painted area "
             f"{'it is' if len(plain) == 1 else 'they are'} skipped.*"))  # fmt: skip
     return gr.update(elem_classes=[] if can else ["limit-off"]), note
@@ -2715,6 +2719,7 @@ def build() -> gr.Blocks:
         preview_job, edit_job = gr.State(None), gr.State(None)
         refine_job = gr.State(None)
         n_photos = gr.State(None)  # photos in the current upload; None for a video
+        lab_owner = lab_tab.owner_state()  # Image lab: this browser's key (add-image-lab)
 
         # Global scene tool choice for the page script; outside the tabs so it always exists.
         tools_json = gr.Textbox(elem_id="tool-options-bridge", show_label=False, container=False)
@@ -2724,7 +2729,7 @@ def build() -> gr.Blocks:
             gr.Markdown("## Futures\nDefaults of the Futures tab for the selected scene.")
             st_note = gr.Markdown("Pick a finished scene to change them.")
             st_models = gr.CheckboxGroup(
-                [(e.name, k) for k, e in models.EDITORS.items()],
+                [(e.name, k) for k, e in models.scene_editors().items()],
                 value=[models.DEFAULT_EDITOR], label="Models ticked by default",
                 info="SDXL models restyle the whole view. Instruction models "
                 f"({futures.instruct_names()}) follow instructions (\"remove the chairs\") "
@@ -3176,6 +3181,7 @@ def build() -> gr.Blocks:
                 vw_delete = gr.Textbox(
                     elem_id="views-delete-bridge", show_label=False, container=False
                 )
+            lab_c = lab_tab.build_tab(lab_owner)  # Image lab (add-image-lab)
 
         sliders = [px, py, pz, pturn, psize, ptilt_x, ptilt_y]  # order of Placement's fields
         end = [place_group, placing, obj_job, moving]
@@ -3542,6 +3548,8 @@ def build() -> gr.Blocks:
             get_splat, "⏳ Fetching…", lambda j, n: on_download(j, n, "splat"),
             [picker, version], download,
         )  # fmt: skip
+
+        lab_tab.wire(demo, lab_c, LAB, clicked)
     return demo
 
 

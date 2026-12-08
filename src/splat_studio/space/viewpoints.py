@@ -99,7 +99,8 @@ class Setup:
         vps = [Viewpoint(**{k: v[k] for k in v if k in Viewpoint.__dataclass_fields__})
                for v in d.get("viewpoints", [])]  # fmt: skip
         starters = [Starter(s["id"], s["label"], s["text"]) for s in d.get("starters", [])]
-        editors = [k for k in (d.get("editors") or [d.get("editor")]) if k in models.EDITORS]
+        scene = models.scene_editors()
+        editors = [k for k in (d.get("editors") or [d.get("editor")]) if k in scene]
         speed = d.get("speed") if d.get("speed") in SPEEDS else DEFAULT_SPEED
         try:
             seed = int(d.get("seed") or 0)
@@ -280,7 +281,8 @@ def set_future_settings(setup: Setup, editors: list[str] | None, seed, speed: st
     chosen = list(dict.fromkeys(editors or []))
     if not chosen:
         raise ViewpointError("Tick at least one model.")
-    unknown = [k for k in chosen if k not in models.EDITORS]
+    scene = models.scene_editors()  # Image lab models are not scene defaults (add-image-lab)
+    unknown = [k for k in chosen if k not in scene]
     if unknown:
         raise ViewpointError(f"Unknown model {unknown[0]!r}; refresh the page.")
     if speed not in SPEEDS:

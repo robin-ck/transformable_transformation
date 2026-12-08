@@ -164,8 +164,10 @@ def sent_preview(
 
 
 def instruct_names() -> str:
-    """Short names of the instruction editors, for messages: "Kontext, Qwen, ..."."""
-    return ", ".join(s.tag for s in models.EDITORS.values() if s.instruct)
+    """Short names of the editors that can limit changes to an object or area, for
+    messages: "Kontext, Qwen, ..." (Image lab editors are instruction editors too, but
+    cannot mask, add-image-lab)."""
+    return ", ".join(s.tag for s in models.EDITORS.values() if s.can_mask)
 
 
 def editor_tag(job: Job) -> str:

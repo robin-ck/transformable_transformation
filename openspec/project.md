@@ -22,4 +22,5 @@ Turn a user's video or photo set into a 3D Gaussian splat scene, view it in a br
 - Only open-licence models whose licence allows the intended (research) use.
   - Exception (2026-11-17): FLUX.1 Kontext dev (FLUX.1 [dev] non-commercial licence) as an optional, non-default futures editor, for research use only (`models.RESEARCH_ONLY_LICENCES`). Remove or replace it before any commercial use.
   - Exception (2026-12-02): Difix3D+ (`nvidia/difix_ref` and its code, NVIDIA License: research or evaluation use only; fine-tuned from SD-Turbo, Stability AI Community licence) for the optional "Refine scene" action, labelled "research use only" and never run by default (`models.RESEARCH_ONLY_TOOLS`). Remove or replace it before any commercial use.
+  - Exception (2026-12-08, add-image-lab): Qwen-Image-2.1-Turbo (Qwen Research License) and FLUX 3 Image Klein (FLUX Kommunity License v1.0) as Image lab editors, never the default, for research use only (`models.RESEARCH_ONLY_LICENCES`). Remove or replace them before any commercial use.
 - Inputs: one video (≤ 5 min, ≤ 2 GB) or 20 to 300 photos.

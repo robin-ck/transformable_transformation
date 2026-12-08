@@ -48,16 +48,20 @@ PREVIEW_TIMEOUT_S = 10 * 60  # keep in sync with modal_app/app.py
 EDIT_TIMEOUT_S = 30 * 60  # keep in sync with modal_app/app.py
 REFINE_TIMEOUT_S = TRAIN_TIMEOUT_S  # keep in sync with modal_app/app.py
 _FOLDER = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$")  # e.g. "scenes/<job_id>"
+# Image lab (add-image-lab): one level deeper, "lab/<owner>/<job_id or in-batch>".
+_LAB_FOLDER = re.compile(r"^lab/[A-Za-z0-9_-]{32,64}/[A-Za-z0-9._-]+$")
 
 
 def check_folders(folders: list[str]) -> list[str]:
-    """Folders that `Store.delete_folders` may remove: exactly `<top>/<job id>`.
+    """Folders that `Store.delete_folders` may remove: exactly `<top>/<job id>`, or
+    `lab/<owner>/<job id>` for the Image lab.
 
     Guards against an empty or odd id deleting a whole top-level folder.
     """
     for f in folders:
         name = f.rsplit("/", 1)[-1]
-        if not _FOLDER.match(f) or name in {".", ".."}:
+        top_ok = _FOLDER.match(f) and not f.startswith("lab/")  # never a whole lab/<owner>
+        if not (top_ok or _LAB_FOLDER.match(f)) or name in {".", ".."}:
             raise ValueError(f"refusing to delete {f!r}: not a <top>/<job id> folder")
     return list(folders)
 
@@ -379,6 +383,29 @@ class JobManager:
             lambda: self.client.submit_refinement(job.job_id, scene_id, number, used, seed=seed),
         )
 
+    def create_lab(self, params: dict, summary: str) -> Job:
+        """Record one Image lab job (`lab.lab_params`) and start it on the editor's Modal
+        class (add-image-lab). The inputs are already uploaded (`lab.upload_inputs`); the
+        result goes to `<prefix>/<job_id>/`, with the prefix `lab/<owner>`."""
+        now = self.clock()
+        job = Job(new_job_id(now), "lab", " ".join(summary.split())[:80], now, params=params)
+        spec = models.editor_spec(params["editor"])
+        self._save(job)
+        return self._start(
+            job,
+            lambda: self.client.submit_lab(
+                job.job_id,
+                f"{self.prefix}/{job.job_id}",
+                params["main_path"],
+                params["ref_paths"],
+                params["sent_prompt"],
+                class_name=spec.modal_class,
+                seed=params["seed"],
+                steps=params["steps"],
+                negative=params.get("negative_prompt"),
+            ),
+        )
+
     def create_preview(
         self,
         prompt: str,
@@ -474,6 +501,7 @@ class JobManager:
             failed = {
                 "object": errors.object_failed,
                 "preview": errors.preview_failed,
+                "lab": errors.preview_failed,
                 "edit": errors.edit_failed,
                 "refine": errors.refine_failed,
             }.get(job.kind, errors.training_failed)

@@ -118,3 +118,13 @@ def test_editor_choice_is_checked_against_registry() -> None:
     assert vps.set_editor(setup, "sdxl-depth").editor == "sdxl-depth"
     with pytest.raises(vps.ViewpointError):
         vps.set_editor(setup, "unknown")
+
+
+def test_lab_models_are_not_scene_defaults() -> None:
+    setup = vps.Setup()
+    with pytest.raises(vps.ViewpointError, match="Unknown model"):
+        vps.set_future_settings(setup, ["flux3-klein"], 0, "fast")
+    vps.set_future_settings(setup, ["qwen-edit"], 0, "fast")
+    assert setup.editors == ["qwen-edit"]
+    old = {"viewpoints": [], "starters": [], "editors": ["llada-image", "flux-kontext"]}
+    assert vps.Setup.from_dict(old).editors == ["flux-kontext"]
