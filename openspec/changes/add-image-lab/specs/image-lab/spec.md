@@ -18,7 +18,7 @@ The Space SHALL have a top-level tab "Image lab" that edits an uploaded photo fr
 - **THEN** the run is not started and the message says at most 4 reference images are allowed
 
 ### Requirement: Lab editors
-The lab SHALL offer only instruction editors: FLUX.1 Kontext dev, Qwen-Image-Edit-2511, FLUX.2 klein 4B, Step1X-Edit v1.2, and each of Qwen-Image-2.1-Turbo, FLUX 3 Image Klein, Mage-Flow-Edit-Turbo and LLaDA-Image-Turbo that is registered. SDXL editors SHALL NOT be offered. Each editor SHALL declare how many input images it accepts. While reference images are given, editors that accept only one image SHALL be disabled with a note saying why. Every lab editor SHALL use models whose licences are in the project's allowed list or research-only list, and none SHALL become the default editor.
+The lab SHALL offer only instruction editors: FLUX.1 Kontext dev, Qwen-Image-Edit-2511, FLUX.2 klein 4B, Step1X-Edit v1.2, and each of Qwen-Image-2.1-Turbo, FLUX 3 Image Klein, Mage-Flow-Edit-Turbo, LLaDA-Image-Turbo and Fibo 2.0 Edit Turbo that is registered. SDXL editors SHALL NOT be offered. Each editor SHALL declare how many input images it accepts. While reference images are given, editors that accept only one image SHALL be disabled with a note saying why. Every lab editor SHALL use models whose licences are in the project's allowed list or research-only list, and none SHALL become the default editor.
 
 #### Scenario: References given
 - **WHEN** the user adds one reference image of a chair

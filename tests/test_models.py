@@ -195,7 +195,7 @@ def test_lab_editors_are_instruction_editors_and_not_scene_editors():
     assert all(e.instruct for e in lab.values())
     assert {"flux-kontext", "qwen-edit", "flux2-klein", "step1x-edit"} <= set(lab)
     assert not {"sdxl-depth", "sdxl-union"} & set(lab)
-    for key in ("qwen-image-21", "flux3-klein", "llada-image"):
+    for key in ("qwen-image-21", "flux3-klein", "llada-image", "fibo2-edit"):
         spec = models.editor_spec(key)
         assert key in lab and not spec.scene_editor and not spec.can_mask
         assert key not in models.scene_editors()
@@ -243,3 +243,32 @@ def test_llada_editor_loads_the_pinned_snapshot_from_a_local_folder(monkeypatch,
     assert calls["download"] == (model.repo_id, model.revision)
     assert calls["load"] == (str(tmp_path), "bf16", "cuda")
     assert isinstance(editor.pipe, FakePipeline)
+
+
+def test_fibo2_edit_sends_plain_text_and_references_without_guidance():
+    # The lab sends plain text, which BriaFibo2Pipeline takes as the edit instruction;
+    # references follow the main image in one list.
+    from PIL import Image
+
+    from splat_studio.editing import restyle
+
+    calls = []
+
+    class FakePipe:
+        def __call__(self, **kw):
+            calls.append(kw)
+            return type("Out", (), {"images": [Image.new("RGB", (1024, 768))]})()
+
+    spec = models.editor_spec("fibo2-edit")
+    assert spec.research_only and spec.max_images == 5 and spec.modal_class == "Fibo2EditRenderer"
+    editor = restyle.make_editor("fibo2-edit")
+    editor.pipe = FakePipe()
+    editor._seeded = lambda seed: seed  # no torch in the tests
+    main, ref = Image.new("RGB", (640, 480)), Image.new("RGB", (100, 100))
+    out = editor.edit([main, ref], "  add a pond  ", 7, steps=4)
+    (kw,) = calls
+    assert kw["prompt"] == "add a pond" and kw["image"] == [main, ref]
+    assert (kw["num_inference_steps"], kw["guidance_scale"], kw["generator"]) == (4, 1.0, 7)
+    assert out.size == main.size
+    editor.edit([main], "x", 0)
+    assert calls[1]["image"] == main

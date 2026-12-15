@@ -27,6 +27,7 @@ RESEARCH_ONLY_LICENCES = frozenset(
         "nvidia-license",
         "qwen-research",
         "flux-kommunity-license",
+        "bria-fibo",  # CC BY-NC 4.0
     }
 )
 
@@ -180,6 +181,18 @@ LLADA_IMAGE = ModelSpec(
     licence="apache-2.0",
     gpu="A100-80GB",
     role="fast edits of one image (6.5 B transformer, 49 GB weights in all, 4 steps, guidance 1)",
+)
+# Fibo 2.0 Edit Turbo, distilled from Fibo 2.0 Dev for editing only. Gated on the Hub:
+# the HF token's account must fill in Bria's form. Card licence "bria-fibo", which links
+# CC BY-NC 4.0: non-commercial research only (openspec/project.md). The lab sends plain
+# text, which the diffusers pipeline accepts as the edit instruction, not Bria's VGL
+# JSON (written by an LLM). Commit and licence read from huggingface.co on 2026-12-15.
+FIBO2_EDIT = ModelSpec(
+    repo_id="briaai/Fibo-2.0-edit-turbo",
+    revision="f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
+    licence="bria-fibo",
+    gpu="L40S",
+    role="edits with up to 4 references (8 B, Qwen3-VL-4B encoder, 4 steps, CFG 1, about 25 GB)",
 )
 UNION_CONTROLNET = ModelSpec(
     repo_id="xinsir/controlnet-union-sdxl-1.0",
@@ -386,6 +399,19 @@ EDITORS = {
         short="LLaDA",
         scene_editor=False,
     ),
+    "fibo2-edit": EditorSpec(
+        key="fibo2-edit",
+        name="Fibo 2.0 Edit Turbo (references, research use only)",
+        models=(FIBO2_EDIT,),
+        uses_depth=False,
+        modal_class="Fibo2EditRenderer",
+        steps=4,  # distilled: the card uses 4 steps without guidance
+        fast_steps=4,
+        kind=INSTRUCT,
+        short="Fibo 2.0",
+        max_images=5,  # the pipeline takes up to 5 images; the card says 4 references
+        scene_editor=False,
+    ),
 }
 DEFAULT_EDITOR = "sdxl-depth"
 
@@ -428,4 +454,5 @@ ALL = (
     QWEN_IMAGE_21,
     FLUX3_KLEIN,
     LLADA_IMAGE,
+    FIBO2_EDIT,
 )

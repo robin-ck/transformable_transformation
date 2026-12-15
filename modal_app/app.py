@@ -1098,6 +1098,20 @@ lab_image = (
     .env({"HF_HOME": f"{MODELS_DIR}/hf"})
     .add_local_python_source("splat_studio")
 )
+# Fibo 2.0 Edit Turbo: BriaFibo2Pipeline is in diffusers 0.42+, pinned here to a release
+# (the lab image floats on main). 16 GB transformer + 9 GB Qwen3-VL-4B encoder in bf16.
+fibo2_image = (
+    gsplat_image_t26.pip_install(
+        "diffusers==0.43.0",
+        "transformers>=5.17.0",
+        "accelerate",
+        "safetensors",
+        "pillow",
+    )
+    .env({"HF_HOME": f"{MODELS_DIR}/hf"})
+    .add_local_python_source("splat_studio")
+)
+FIBO2_GPUS = ["L40S", "A100-80GB", "H100"]
 gsplat_image_t28 = _gsplat_image("2.8.0", "0.23.0")
 llada_image = (
     gsplat_image_t28.run_commands(
@@ -1840,6 +1854,15 @@ class LLaDAImageRenderer(_ViewRestyler):
     GPUS = LLADA_GPUS
 
 
+@_restyler_cls(fibo2_image, FIBO2_GPUS)
+class Fibo2EditRenderer(_ViewRestyler):
+    """Image lab (and Try editors) with Fibo 2.0 Edit Turbo (up to 4 references).
+    Test:  modal run modal_app/app.py::Fibo2EditRenderer.warm"""
+
+    EDITOR = "fibo2-edit"
+    GPUS = FIBO2_GPUS
+
+
 @_restyler_cls(step1x_image, STEP1X_GPUS)
 class Step1XRenderer(_ViewRestyler):
     """Futures with Step1X-Edit v1.2 (thinking on, reflection off).
@@ -1870,6 +1893,7 @@ def _check_editor_imports(key: str) -> dict:
         "qwen-image-21": ("QwenImage21Pipeline",),
         "flux3-klein": ("ModularPipeline",),
         "llada-image": (),  # from the authors' `src`; checked in check_llada_image
+        "fibo2-edit": ("BriaFibo2Pipeline",),
     }
     import diffusers
 
@@ -1907,6 +1931,11 @@ def check_step1x_image() -> dict:
 @app.function(image=lab_image, timeout=300)
 def check_lab_image() -> dict:
     return {k: _check_editor_imports(k) for k in ("qwen-image-21", "flux3-klein")}
+
+
+@app.function(image=fibo2_image, timeout=300)
+def check_fibo2_image() -> dict:
+    return _check_editor_imports("fibo2-edit")
 
 
 @app.function(image=llada_image, timeout=300)

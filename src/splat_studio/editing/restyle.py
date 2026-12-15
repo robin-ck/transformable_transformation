@@ -515,6 +515,37 @@ class Flux3KleinEditor(_Base):
         return self._back_to(out, image)
 
 
+class Fibo2EditEditor(_Base):
+    """Fibo 2.0 Edit Turbo: 4 steps without guidance. The prompt is sent as plain text,
+    which the pipeline takes as the edit instruction (no VGL JSON caption, so it draws
+    no text images and needs no fonts). References go after the main image in one list,
+    named <image_1>, <image_2>, ... by the model."""
+
+    def load(self) -> None:
+        import torch
+        from diffusers import BriaFibo2Pipeline
+
+        (model,) = self.spec.models
+        self.pipe = BriaFibo2Pipeline.from_pretrained(
+            model.repo_id, revision=model.revision, dtype=torch.bfloat16
+        ).to("cuda")
+
+    def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *, steps: int = 4,
+                references: list | None = None, **_: Any) -> Any:  # fmt: skip
+        if self.pipe is None:
+            self.load()
+        images = [im.convert("RGB") for im in (image, *(references or []))]
+        self.last_info = {}
+        out = self.pipe(
+            prompt=prompt.strip(),
+            image=images if len(images) > 1 else images[0],
+            num_inference_steps=int(steps),
+            guidance_scale=1.0,
+            generator=self._seeded(seed),
+        ).images[0]
+        return self._back_to(out.convert("RGB"), image)
+
+
 LLADA_DIR_ENV = "LLADA_IMAGE_DIR"  # checkout of github.com/inclusionAI/LLaDA-Image
 
 
@@ -572,6 +603,7 @@ _CLASSES = {
     "qwen-image-21": QwenImage21Editor,
     "flux3-klein": Flux3KleinEditor,
     "llada-image": LLaDAImageEditor,
+    "fibo2-edit": Fibo2EditEditor,
 }
 
 
