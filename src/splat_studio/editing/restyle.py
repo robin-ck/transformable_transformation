@@ -534,11 +534,14 @@ class LLaDAImageEditor(_Base):
             raise RuntimeError(f"{LLADA_DIR_ENV} is not set; the LLaDA-Image checkout is missing")
         if root not in sys.path:
             sys.path.insert(0, root)
+        from huggingface_hub import snapshot_download
+
         pipeline_cls = importlib.import_module("src").LLaDAImagePipeline
         (model,) = self.spec.models
-        self.pipe = pipeline_cls.from_pretrained(
-            model.repo_id, revision=model.revision, torch_dtype=torch.bfloat16, device="cuda"
-        )
+        # Its from_pretrained takes no `revision`, but it loads a local folder as it is,
+        # so the pinned snapshot is fetched first.
+        path = snapshot_download(model.repo_id, revision=model.revision)
+        self.pipe = pipeline_cls.from_pretrained(path, torch_dtype=torch.bfloat16, device="cuda")
 
     def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *, steps: int = 4,
                 **_: Any) -> Any:  # fmt: skip

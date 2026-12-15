@@ -208,3 +208,38 @@ def test_every_editor_takes_at_least_one_image():
         # Restyle editors get one render plus a control image, never references.
         if not editor.instruct:
             assert editor.max_images == 1, editor.key
+
+
+def test_llada_editor_loads_the_pinned_snapshot_from_a_local_folder(monkeypatch, tmp_path):
+    # The authors' LLaDAImagePipeline.from_pretrained takes no `revision`; the pinned
+    # commit is fetched with snapshot_download and the pipeline gets the local folder.
+    import sys
+    import types
+
+    import huggingface_hub
+
+    from splat_studio.editing import restyle
+
+    calls = {}
+
+    class FakePipeline:
+        @classmethod
+        def from_pretrained(cls, path, *, torch_dtype=None, device=None):
+            calls["load"] = (path, torch_dtype, device)
+            return cls()
+
+    def fake_download(repo_id, revision=None, **_):
+        calls["download"] = (repo_id, revision)
+        return str(tmp_path)
+
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(bfloat16="bf16"))
+    monkeypatch.setitem(sys.modules, "src", types.SimpleNamespace(LLaDAImagePipeline=FakePipeline))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    monkeypatch.setenv(restyle.LLADA_DIR_ENV, str(tmp_path))
+
+    editor = restyle.make_editor("llada-image")
+    editor.load()
+    (model,) = models.editor_spec("llada-image").models
+    assert calls["download"] == (model.repo_id, model.revision)
+    assert calls["load"] == (str(tmp_path), "bf16", "cuda")
+    assert isinstance(editor.pipe, FakePipeline)
