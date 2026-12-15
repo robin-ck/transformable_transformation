@@ -20,6 +20,7 @@ Turn a user's video or photo set into a 3D Gaussian splat scene, view it in a br
 ## Constraints
 - Stay within Modal's free monthly credit for v1: cap job runtime and GPU type per job.
 - Only open-licence models whose licence allows the intended (research) use.
+  - Hosted APIs (2026-12-15, add-image-lab): GPT Image 2.6 Sunburst (OpenAI API, `models.API_LICENCES`) as an Image lab editor, never the default. Photos sent to it go to OpenAI.
   - Exception (2026-11-17): FLUX.1 Kontext dev (FLUX.1 [dev] non-commercial licence) as an optional, non-default futures editor, for research use only (`models.RESEARCH_ONLY_LICENCES`). Remove or replace it before any commercial use.
   - Exception (2026-12-02): Difix3D+ (`nvidia/difix_ref` and its code, NVIDIA License: research or evaluation use only; fine-tuned from SD-Turbo, Stability AI Community licence) for the optional "Refine scene" action, labelled "research use only" and never run by default (`models.RESEARCH_ONLY_TOOLS`). Remove or replace it before any commercial use.
   - Exception (2026-12-15, add-image-lab): Fibo 2.0 Edit Turbo (`briaai/Fibo-2.0-edit-turbo`, licence "bria-fibo", which is CC BY-NC 4.0; Bria requires a separate agreement for commercial use) as an Image lab editor, never the default, for non-commercial research use only (`models.RESEARCH_ONLY_LICENCES`). Remove or replace it before any commercial use.

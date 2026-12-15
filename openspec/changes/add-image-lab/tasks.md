@@ -31,6 +31,7 @@ Code done for 3.1, 3.2 and 3.4 (specs, editor classes, Modal images and classes,
 - [ ] 3.3 ~~Mage-Flow-Edit-Turbo (`mage-flow-edit`)~~ dropped, see 1.1
 - [ ] 3.4 LLaDA-Image-Turbo (`llada-image`)
 - [ ] 3.6 Fibo 2.0 Edit Turbo (`fibo2-edit`), plain-text prompts (no VGL); accept the gated licence with the HF token's account first. Code done; left: build, `check_fibo2_image`, `warm`, trial
+- [ ] 3.7 GPT Image 2.6 Sunburst (`gpt-image-sunburst`, OpenAI API, quality max). Code done; left: create Modal secret `openai-secret` (OPENAI_API_KEY), `check_openai_image`, `warm`, trial
 - [ ] 3.5 Record in this file which editors shipped, their GPUs, steps, and which use a negative prompt
 
 ## 4. Lab logic (pure, no GPU)

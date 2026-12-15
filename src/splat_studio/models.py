@@ -30,6 +30,9 @@ RESEARCH_ONLY_LICENCES = frozenset(
         "bria-fibo",  # CC BY-NC 4.0
     }
 )
+# Hosted API models: no weights, run on the provider's servers under its terms. Image lab
+# editors only, never the default. Added on the project owner's decision (2026-12-15).
+API_LICENCES = frozenset({"openai-services-agreement"})
 
 
 @dataclass(frozen=True)
@@ -39,11 +42,21 @@ class ModelSpec:
     licence: str
     gpu: str  # Modal GPU type
     role: str
+    # Hosted API model (API_LICENCES): `repo_id` is "<provider>/<API model id>", there
+    # are no weights and no Hub commit, so `revision` is empty.
+    api: bool = False
 
     @property
     def label(self) -> str:
         """Short name for the prompt log, e.g. 'microsoft/TRELLIS-image-large@25e0d31'."""
+        if self.api:
+            return f"{self.repo_id} (API)"
         return f"{self.repo_id}@{self.revision[:7]}"
+
+    @property
+    def api_model(self) -> str:
+        """The provider's model id, e.g. 'gpt-image-2.6-sunburst'."""
+        return self.repo_id.split("/", 1)[1]
 
 
 # Add object (4.2): text -> image -> Gaussians. TRELLIS recommends this route over
@@ -193,6 +206,18 @@ FIBO2_EDIT = ModelSpec(
     licence="bria-fibo",
     gpu="L40S",
     role="edits with up to 4 references (8 B, Qwen3-VL-4B encoder, 4 steps, CFG 1, about 25 GB)",
+)
+# GPT Image 2.6 Sunburst (OpenAI, released 2026-11-04): the detailed variant of GPT Image
+# 2.6, through OpenAI's images/edits endpoint at quality "max". Takes up to 16 input
+# images; no seed and no steps. Needs OPENAI_API_KEY (Modal secret "openai-secret").
+# Images go to OpenAI; under the Services Agreement the customer owns the output.
+GPT_IMAGE_SUNBURST = ModelSpec(
+    repo_id="openai/gpt-image-2.6-sunburst",
+    revision="",
+    licence="openai-services-agreement",
+    gpu="L4",  # only renders Try-editors views; the edit runs on OpenAI's servers
+    role="hosted edits with up to 4 references (quality max, no seed)",
+    api=True,
 )
 UNION_CONTROLNET = ModelSpec(
     repo_id="xinsir/controlnet-union-sdxl-1.0",
@@ -412,6 +437,19 @@ EDITORS = {
         max_images=5,  # the pipeline takes up to 5 images; the card says 4 references
         scene_editor=False,
     ),
+    "gpt-image-sunburst": EditorSpec(
+        key="gpt-image-sunburst",
+        name="GPT Image 2.6 Sunburst (OpenAI API, quality max)",
+        models=(GPT_IMAGE_SUNBURST,),
+        uses_depth=False,
+        modal_class="GptImageSunburstRenderer",
+        steps=1,  # no steps in the API; one call per image
+        fast_steps=1,
+        kind=INSTRUCT,
+        short="GPT Image 2.6",
+        max_images=5,  # the API takes 16; the lab sends the main photo and up to 4 refs
+        scene_editor=False,
+    ),
 }
 DEFAULT_EDITOR = "sdxl-depth"
 
@@ -455,4 +493,5 @@ ALL = (
     FLUX3_KLEIN,
     LLADA_IMAGE,
     FIBO2_EDIT,
+    GPT_IMAGE_SUNBURST,
 )

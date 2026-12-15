@@ -546,6 +546,65 @@ class Fibo2EditEditor(_Base):
         return self._back_to(out.convert("RGB"), image)
 
 
+GPT_IMAGE_QUALITY = "max"  # OpenAI's levels: low, medium, high, xhigh, max, auto
+
+
+class GptImageEditor(_Base):
+    """GPT Image 2.6 Sunburst through OpenAI's images/edits endpoint (a hosted API, no
+    weights). The main image and references go in one list, as PNG files; the API takes
+    no seed or steps, so the same inputs can give different results. Needs OPENAI_API_KEY.
+    """
+
+    def load(self) -> None:
+        import os
+
+        from openai import OpenAI
+
+        if not os.environ.get("OPENAI_API_KEY"):
+            raise RuntimeError("OPENAI_API_KEY is not set (Modal secret 'openai-secret')")
+        self.pipe = OpenAI(max_retries=2, timeout=300)
+
+    @staticmethod
+    def _png(image: Any, name: str) -> tuple[str, bytes, str]:
+        import io
+
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="PNG")
+        return name, buf.getvalue(), "image/png"
+
+    def restyle(self, image: Any, depth: Any, prompt: str, seed: int, *,
+                references: list | None = None, **_: Any) -> Any:  # fmt: skip
+        import base64
+        import io
+
+        from PIL import Image
+
+        if self.pipe is None:
+            self.load()
+        (model,) = self.spec.models
+        images = [image, *(references or [])]
+        files = [self._png(im, f"image_{i}.png") for i, im in enumerate(images, 1)]
+        resp = self.pipe.images.edit(
+            model=model.api_model,
+            image=files,
+            prompt=prompt.strip(),
+            quality=GPT_IMAGE_QUALITY,
+            size="auto",
+            n=1,
+        )
+        data = base64.b64decode(resp.data[0].b64_json)
+        out = Image.open(io.BytesIO(data)).convert("RGB")
+        usage = getattr(resp, "usage", None)
+        self.last_info = {
+            "api_model": model.api_model,
+            "quality": GPT_IMAGE_QUALITY,
+            "seed_used": False,  # the API has no seed
+            "api_size": list(out.size),
+            **({"api_usage": usage.model_dump()} if hasattr(usage, "model_dump") else {}),
+        }
+        return self._back_to(out, image)
+
+
 LLADA_DIR_ENV = "LLADA_IMAGE_DIR"  # checkout of github.com/inclusionAI/LLaDA-Image
 
 
@@ -604,6 +663,7 @@ _CLASSES = {
     "flux3-klein": Flux3KleinEditor,
     "llada-image": LLaDAImageEditor,
     "fibo2-edit": Fibo2EditEditor,
+    "gpt-image-sunburst": GptImageEditor,
 }
 
 
