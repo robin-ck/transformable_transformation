@@ -1072,10 +1072,10 @@ VIEWER_BACKGROUND = (31, 36, 48)  # the viewer's #1f2430, behind empty parts of 
 # from git (QwenImage21Pipeline, the FLUX 3 modular blocks) and transformers >= 5.17;
 # they share one image. LLaDA-Image runs from the authors' repo (its `src` package) on
 # torch 2.8 as its card asks, so it gets a gsplat build on that torch.
-# TODO(add-image-lab 3.1/3.2/3.4): pin both git refs to commits at the first build.
+# TODO(add-image-lab 3.1/3.2): pin the diffusers ref to a commit at the first build.
 LAB_DIFFUSERS = "git+https://github.com/huggingface/diffusers.git@main"
 LLADA_REPO = "https://github.com/inclusionAI/LLaDA-Image.git"
-LLADA_REF = "main"
+LLADA_REF = "e7c861b"  # 2026-09-07
 LLADA_DIR = "/opt/llada-image"
 # Qwen-Image-2.1 Turbo: 7 B generator + VL encoder in bf16 (VRAM not stated): 80 GB.
 QWEN21_GPUS = ["A100-80GB", "H100"]
@@ -1102,7 +1102,12 @@ llada_image = (
     gsplat_image_t28.run_commands(
         f"git clone {LLADA_REPO} {LLADA_DIR}",
         f"cd {LLADA_DIR} && git checkout {LLADA_REF}",
-        f"pip install -r {LLADA_DIR}/requirements.txt",
+        # Its requirements pin flash-attn, which fails to build (setup.py needs torch,
+        # missing under pip's build isolation) and is never used: the repo does not
+        # import it and the text encoder's remote code maps every attn_implementation,
+        # flash_attention_2 included, to its SDPA attention. So it is left out.
+        f"grep -v '^flash-attn' {LLADA_DIR}/requirements.txt > /tmp/llada-req.txt",
+        "pip install -r /tmp/llada-req.txt",
     )
     .pip_install("diffusers==0.39.0", "transformers==4.57.6", "accelerate", "pillow")
     .env({"HF_HOME": f"{MODELS_DIR}/hf", "LLADA_IMAGE_DIR": LLADA_DIR})
