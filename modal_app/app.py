@@ -1081,8 +1081,9 @@ LLADA_DIR = "/opt/llada-image"
 QWEN21_GPUS = ["A100-80GB", "H100"]
 # FLUX 3 Klein: about 31 GB peak in bf16 without the 9 B prompt upsampler.
 FLUX3_GPUS = ["L40S", "A100-80GB", "H100"]
-# LLaDA-Image Turbo: 6.5 B in bf16.
-LLADA_GPUS = ["L40S", "A100-80GB"]
+# LLaDA-Image Turbo: 49 GB of bf16 weights (a 32.6 GB text encoder plus a 13 GB
+# transformer, all moved to the GPU), so it does not fit an L40S (44 GB usable): 80 GB.
+LLADA_GPUS = ["A100-80GB", "H100"]
 
 lab_image = (
     gsplat_image_t26.pip_install(

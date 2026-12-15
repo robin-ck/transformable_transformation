@@ -178,8 +178,8 @@ LLADA_IMAGE = ModelSpec(
     repo_id="inclusionAI/LLaDA-Image-Turbo",
     revision="f4afc52d925bbac4e22a1c947111fc1f127e37e5",
     licence="apache-2.0",
-    gpu="L40S",
-    role="fast edits of one image (6.5 B, 4 steps, guidance 1)",
+    gpu="A100-80GB",
+    role="fast edits of one image (6.5 B transformer, 49 GB weights in all, 4 steps, guidance 1)",
 )
 UNION_CONTROLNET = ModelSpec(
     repo_id="xinsir/controlnet-union-sdxl-1.0",
