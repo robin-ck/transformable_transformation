@@ -8,7 +8,10 @@ from splat_studio import models
 def test_all_models_have_allowed_licence():
     allowed = models.ALLOWED_LICENCES | models.RESEARCH_ONLY_LICENCES
     for spec in models.ALL:
-        assert spec.licence in allowed, spec.repo_id
+        if spec.api:
+            assert spec.licence in models.API_LICENCES, spec.repo_id
+        else:
+            assert spec.licence in allowed, spec.repo_id
 
 
 def test_research_only_models_are_never_default_or_outside_editors():
@@ -24,6 +27,9 @@ def test_research_only_models_are_never_default_or_outside_editors():
 
 def test_revisions_are_pinned_commits():
     for spec in models.ALL:
+        if spec.api:  # hosted API model: no Hub commit
+            assert spec.revision == "" and spec.label == f"{spec.repo_id} (API)"
+            continue
         assert re.fullmatch(r"[0-9a-f]{40}", spec.revision), spec.repo_id
 
 
@@ -41,7 +47,7 @@ def test_editor_registry_has_default_with_allowed_licences():
     assert spec.key == models.DEFAULT_EDITOR == "sdxl-depth"
     assert models.editor_spec("sdxl-depth") is spec
     assert spec.licence == "openrail++"
-    allowed = models.ALLOWED_LICENCES | models.RESEARCH_ONLY_LICENCES
+    allowed = models.ALLOWED_LICENCES | models.RESEARCH_ONLY_LICENCES | models.API_LICENCES
     for editor in models.EDITORS.values():
         assert editor.licence
         assert all(m.licence in allowed for m in editor.models), editor.key
@@ -195,7 +201,8 @@ def test_lab_editors_are_instruction_editors_and_not_scene_editors():
     assert all(e.instruct for e in lab.values())
     assert {"flux-kontext", "qwen-edit", "flux2-klein", "step1x-edit"} <= set(lab)
     assert not {"sdxl-depth", "sdxl-union"} & set(lab)
-    for key in ("qwen-image-21", "flux3-klein", "llada-image", "fibo2-edit"):
+    for key in ("qwen-image-21", "flux3-klein", "llada-image", "fibo2-edit",
+                "gpt-image-sunburst"):  # fmt: skip
         spec = models.editor_spec(key)
         assert key in lab and not spec.scene_editor and not spec.can_mask
         assert key not in models.scene_editors()
@@ -272,3 +279,62 @@ def test_fibo2_edit_sends_plain_text_and_references_without_guidance():
     assert out.size == main.size
     editor.edit([main], "x", 0)
     assert calls[1]["image"] == main
+
+
+def test_api_editors_are_lab_only_and_never_default():
+    for spec in models.EDITORS.values():
+        if any(m.api for m in spec.models):
+            assert not spec.scene_editor and spec.key != models.DEFAULT_EDITOR, spec.key
+            assert spec.licence in models.API_LICENCES and not spec.research_only
+
+
+def test_gpt_image_sends_all_images_as_pngs_at_max_quality(monkeypatch):
+    import base64
+    import io
+    import types
+
+    from PIL import Image
+
+    from splat_studio.editing import restyle
+
+    calls = []
+    buf = io.BytesIO()
+    Image.new("RGB", (1536, 1024), "green").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode()
+
+    class FakeImages:
+        def edit(self, **kw):
+            calls.append(kw)
+            return types.SimpleNamespace(data=[types.SimpleNamespace(b64_json=b64)], usage=None)
+
+    spec = models.editor_spec("gpt-image-sunburst")
+    assert spec.max_images == 5 and spec.modal_class == "GptImageSunburstRenderer"
+    assert spec.label == "openai/gpt-image-2.6-sunburst (API)"
+    editor = restyle.make_editor("gpt-image-sunburst")
+    editor.pipe = types.SimpleNamespace(images=FakeImages())
+    main, ref = Image.new("RGB", (640, 480)), Image.new("RGBA", (100, 100))
+    out = editor.edit([main, ref], "  add a pond  ", 7, steps=1)
+    (kw,) = calls
+    assert kw["model"] == "gpt-image-2.6-sunburst" and kw["quality"] == "max"
+    assert kw["prompt"] == "add a pond" and kw["size"] == "auto" and kw["n"] == 1
+    names = [f[0] for f in kw["image"]]
+    assert names == ["image_1.png", "image_2.png"]
+    assert all(f[2] == "image/png" and f[1].startswith(b"\x89PNG") for f in kw["image"])
+    assert out.size == main.size  # back to the main image's size
+    assert editor.last_info["seed_used"] is False and editor.last_info["api_size"] == [1536, 1024]
+
+
+def test_gpt_image_load_needs_a_key(monkeypatch):
+    import sys
+    import types
+
+    from splat_studio.editing import restyle
+
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=lambda **kw: kw))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    editor = restyle.make_editor("gpt-image-sunburst")
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        editor.load()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    editor.load()
+    assert editor.pipe == {"max_retries": 2, "timeout": 300}

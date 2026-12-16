@@ -56,6 +56,7 @@ Why: Robin did not give a reason. My reading: try and compare the edit models on
 | `mage-flow-edit` | microsoft/Mage-Flow-Edit-Turbo (4 steps) | MIT (confirm on Microsoft's repo first) | several | new |
 | `llada-image` | inclusionAI/LLaDA-Image-Turbo (4 steps) | apache-2.0 | 1 | new |
 | `fibo2-edit` | briaai/Fibo-2.0-edit-turbo (4 steps, added 2026-12-15) | bria-fibo, CC BY-NC 4.0 (research-only) | up to 5 | new |
+| `gpt-image-sunburst` | OpenAI gpt-image-2.6-sunburst via images/edits, quality max (added 2026-12-15) | OpenAI Services Agreement (hosted API, `models.API_LICENCES`) | up to 5 (API takes 16) | new |
 
 Note: Qwen-Image-Edit-2511 and FLUX.2 klein may accept several images in their pipelines. The builder checks this in the trial and sets `max_images` to match. Until then they count as 1.
 
@@ -67,6 +68,7 @@ Facts gathered on 2026-12-08 from the Hugging Face cards (still to be pinned to 
 - Mage-Flow-Edit-Turbo: 4B, about 20 GB peak. The card documents its own `mage_flow` package.
 - LLaDA-Image-Turbo: 6.5B. The card imports its pipeline from the project's own `src/`.
 - Fibo 2.0 Edit Turbo (added 2026-12-15, pinned @f14db8d): an 8B transformer plus a Qwen3-VL-4B encoder, about 25 GB of bf16 weights, `BriaFibo2Pipeline` in diffusers 0.42+ (pinned 0.43.0). Gated: the HF token's account must accept Bria's form. Bria's own route writes a structured JSON (VGL) prompt with an LLM; the lab sends plain text instead (Robin's choice), which the pipeline takes as the edit instruction. Results may be weaker than Bria's for that reason.
+- GPT Image 2.6 Sunburst (added 2026-12-15, Robin's choice): OpenAI's hosted model, released 2026-11-04, the detailed variant of GPT Image 2.6 (Flare is the fast one). No weights: `GptImageEditor` posts the main image and references as PNGs to `images/edits` with `quality="max"` and `size="auto"`, then resizes the result to the main image. No seed or steps. Key in the Modal secret `openai-secret`; `check_openai_image` checks it. Photos leave the pipeline for OpenAI's servers; the customer owns the output under OpenAI's Services Agreement. Quality levels and the 16-image limit come from third-party API pages; OpenAI's docs were not reachable from the build session.
 
 ## Prompt texts (Robin approved this list)
 All of these are shown in the tab, in a collapsed "Prompt texts" section under the prompt:

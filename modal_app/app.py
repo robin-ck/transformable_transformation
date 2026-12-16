@@ -652,6 +652,8 @@ def check_model_access() -> dict:
     except Exception as e:
         out["imports"] = f"{type(e).__name__}: {str(e)[:300]}"
     for spec in models.ALL:
+        if spec.api:  # hosted API model: nothing on the Hub
+            continue
         try:
             api.auth_check(spec.repo_id)  # raises GatedRepoError without accepted terms
             api.model_info(spec.repo_id, revision=spec.revision)  # pinned commit exists
@@ -1112,6 +1114,15 @@ fibo2_image = (
     .add_local_python_source("splat_studio")
 )
 FIBO2_GPUS = ["L40S", "A100-80GB", "H100"]
+# GPT Image 2.6 Sunburst: OpenAI's hosted API, so no weights. The GPU only renders views
+# for Futures' "Try editors"; the cheapest one does.
+openai_image = (
+    gsplat_image_t26.pip_install("openai>=2.0", "pillow")
+    .env({"HF_HOME": f"{MODELS_DIR}/hf"})
+    .add_local_python_source("splat_studio")
+)
+OPENAI_GPUS = ["L4", "A10G"]
+openai_secret = modal.Secret.from_name("openai-secret")  # OPENAI_API_KEY
 gsplat_image_t28 = _gsplat_image("2.8.0", "0.23.0")
 llada_image = (
     gsplat_image_t28.run_commands(
@@ -1786,13 +1797,13 @@ class KontextRenderer(_ViewRestyler):
     GPUS = KONTEXT_GPUS
 
 
-def _restyler_cls(image, gpus):
+def _restyler_cls(image, gpus, secrets=()):
     """`app.cls` options of a futures editor class (add-futures-editors)."""
     return app.cls(
         image=image,
         gpu=gpus,
         timeout=PREVIEW_TIMEOUT_S,
-        secrets=[hf_secret],
+        secrets=[hf_secret, *secrets],
         volumes={MODELS_DIR: models_volume},
         retries=0,
         scaledown_window=WARM_S,
@@ -1861,6 +1872,15 @@ class Fibo2EditRenderer(_ViewRestyler):
 
     EDITOR = "fibo2-edit"
     GPUS = FIBO2_GPUS
+
+
+@_restyler_cls(openai_image, OPENAI_GPUS, secrets=[openai_secret])
+class GptImageSunburstRenderer(_ViewRestyler):
+    """Image lab (and Try editors) with GPT Image 2.6 Sunburst via OpenAI's API.
+    Test:  modal run modal_app/app.py::GptImageSunburstRenderer.warm"""
+
+    EDITOR = "gpt-image-sunburst"
+    GPUS = OPENAI_GPUS
 
 
 @_restyler_cls(step1x_image, STEP1X_GPUS)
@@ -1936,6 +1956,22 @@ def check_lab_image() -> dict:
 @app.function(image=fibo2_image, timeout=300)
 def check_fibo2_image() -> dict:
     return _check_editor_imports("fibo2-edit")
+
+
+@app.function(image=openai_image, timeout=300, secrets=[openai_secret])
+def check_openai_image() -> dict:
+    """The openai package imports and the key lists the Sunburst model (no image made)."""
+    import openai
+
+    from splat_studio import models
+
+    out = {"openai": openai.__version__}
+    try:
+        out["model"] = openai.OpenAI().models.retrieve(models.GPT_IMAGE_SUNBURST.api_model).id
+    except Exception as e:
+        out["model"] = f"{type(e).__name__}: {str(e)[:200]}"
+    print(json.dumps(out, indent=2))
+    return out
 
 
 @app.function(image=llada_image, timeout=300)
